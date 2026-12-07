@@ -19,10 +19,11 @@
         });
     }
 
-    function initControls() {
+    function initControls(signal) {
         const controls = document.getElementById("reader-direction-controls");
         if (!controls) return;
         const status = document.getElementById("reader-direction-status");
+        const opts = signal ? { signal } : undefined;
         controls.addEventListener("click", (event) => {
             const button = event.target.closest("[data-reader-direction]");
             if (!button) return;
@@ -35,18 +36,24 @@
                 status.className = "settings-msg settings-msg--error";
                 status.textContent = "保存できませんでした。ブラウザのストレージ設定を確認してください。";
             }
-        });
+        }, opts);
         syncControls();
     }
 
     window.addEventListener("storage", (event) => {
         if (event.key === STORAGE_KEY || event.key === null) syncControls();
     });
-    if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", initControls, { once: true });
-    } else {
-        initControls();
+    if (!window.DANTALIAN_SPA) {
+        if (document.readyState === "loading") {
+            document.addEventListener("DOMContentLoaded", () => initControls(), { once: true });
+        } else {
+            initControls();
+        }
     }
 
-    window.dantalianReaderPreferences = { get direction() { return direction(); } };
+    window.dantalianReaderPreferences = {
+        get direction() { return direction(); },
+        initControls,
+        syncControls,
+    };
 })();

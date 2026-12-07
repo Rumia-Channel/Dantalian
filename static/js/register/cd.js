@@ -1,3 +1,4 @@
+window.initRegisterCd = function initRegisterCd(signal) {
 // --- CD single registration ---
 const cdForm = document.getElementById("cd-form");
 const cdInput = document.getElementById("cd-input");
@@ -248,3 +249,6 @@ async function startCdQueue() {
     cdBulkStartBtn.disabled = !hasPending;
     cdBulkStartBtn.textContent = hasPending ? "再開" : "開始";
 }
+
+};
+if (!window.DANTALIAN_SPA) window.initRegisterCd();

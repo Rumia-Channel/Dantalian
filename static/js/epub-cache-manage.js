@@ -328,20 +328,41 @@
     }
 
     // 設定タブを開いたときに使用状況を更新する（未保存の容量入力は上書きしない）。
-    function observePanel() {
+    let panelObserver = null;
+    function observePanel(signal) {
+        if (panelObserver) {
+            panelObserver.disconnect();
+            panelObserver = null;
+        }
         const panel = document.getElementById("panel-settings");
-        if (!panel || typeof MutationObserver === "undefined") return;
+        if (!panel || typeof MutationObserver === "undefined") return null;
         const observer = new MutationObserver(() => {
             if (panel.classList.contains("hidden")) return;
             void refreshStatus();
         });
         observer.observe(panel, { attributes: true, attributeFilter: ["class", "aria-hidden"] });
+        panelObserver = observer;
+        if (signal) {
+            if (signal.aborted) {
+                observer.disconnect();
+                panelObserver = null;
+            } else {
+                signal.addEventListener("abort", () => {
+                    observer.disconnect();
+                    if (panelObserver === observer) panelObserver = null;
+                }, { once: true });
+            }
+        }
+        return observer;
     }
 
     async function renderEpubCacheSettings() {
         const container = document.getElementById("epub-cache-settings");
         if (!container) return;
-        if (!state.form) buildForm(container);
+        if (!state.form || !container.contains(state.form)) {
+            state.form = null;
+            buildForm(container);
+        }
         await refreshStatus();
     }
 
@@ -350,8 +371,11 @@
         render: renderEpubCacheSettings,
         refresh: refreshStatus,
         clear: clearCache,
+        observePanel,
     };
 
-    observePanel();
-    void renderEpubCacheSettings();
+    if (!window.DANTALIAN_SPA) {
+        observePanel();
+        void renderEpubCacheSettings();
+    }
 })();

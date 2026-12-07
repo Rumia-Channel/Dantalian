@@ -268,6 +268,50 @@ async function uploadWithPresignedMultipart(uploadUrl, file, uploadKind) {
 // `uploadKind` (`audio` / `epub`) を渡すと、Worker の content_type 検証と
 // 拡張子判定をファイル基準で行える。省略時は URL から推定する。
 async function uploadFileWithChunks(url, fieldName, file, uploadKind) {
+    const uploadSvc = typeof window !== "undefined" && window.DantalianApp ? window.DantalianApp.uploads : null;
+    const notifySvc = typeof window !== "undefined" && window.DantalianApp ? window.DantalianApp.notifications : null;
+    const startedRoute = typeof window !== "undefined" && window.location ? window.location.pathname : "";
+    const job = uploadSvc
+        ? uploadSvc.startJob({
+            label: file?.name || "ファイル",
+            kind: uploadKind || fieldName || "upload",
+            total: Number.isFinite(file?.size) ? file.size : null,
+        })
+        : null;
+    if (job) uploadSvc.updateJob(job.id, { status: "running", progress: 0 });
+    const onProgress = (fraction) => {
+        if (job) uploadSvc.updateJob(job.id, { status: "running", progress: fraction });
+    };
+
+    try {
+        const response = await uploadFileWithChunksInner(url, fieldName, file, uploadKind, onProgress);
+        if (job) {
+            if (response && response.ok) {
+                uploadSvc.finishJob(job.id);
+                if (notifySvc && typeof window !== "undefined" && window.location?.pathname !== startedRoute) {
+                    notifySvc.show({ type: "success", message: `アップロードが完了しました: ${file?.name || "ファイル"}` });
+                }
+            } else {
+                const status = response ? response.status : "unknown";
+                uploadSvc.failJob(job.id, `HTTP ${status}`);
+                if (notifySvc && typeof window !== "undefined" && window.location?.pathname !== startedRoute) {
+                    notifySvc.show({ type: "error", message: `アップロードに失敗しました: ${file?.name || "ファイル"} (HTTP ${status})` });
+                }
+            }
+        }
+        return response;
+    } catch (error) {
+        if (job) {
+            uploadSvc.failJob(job.id, error);
+            if (notifySvc && typeof window !== "undefined" && window.location?.pathname !== startedRoute) {
+                notifySvc.show({ type: "error", message: `アップロードエラー: ${file?.name || "ファイル"}` });
+            }
+        }
+        throw error;
+    }
+}
+
+async function uploadFileWithChunksInner(url, fieldName, file, uploadKind, onProgress) {
     const kind = uploadKind || (isAudioUploadTarget(url) ? "audio" : "epub");
     // 書籍ファイルは拡張子・サイズによらず直送する。音声の対象は 8MiB 以上。
     // uploadTargetIsEpubUpload は EPUB / ZIP / PDF 共通の書籍ファイル URL を判定する。
@@ -323,6 +367,7 @@ async function uploadFileWithChunks(url, fieldName, file, uploadKind) {
             await logUploadFailure(`${url}?part=${part}/${totalParts}`, chunk, response.clone());
             return response;
         }
+        if (typeof onProgress === "function") onProgress((part + 1) / totalParts);
     }
 
     return response;
