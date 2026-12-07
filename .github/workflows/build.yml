@@ -219,6 +219,11 @@ jobs:
           WORKER_BASE_URL: http://127.0.0.1:8793
           WORKER_API_TOKEN: dantalian-ci-test-token
         run: node --test tests/authors_contract.mjs
+      - name: Test Worker cd metadata contract
+        env:
+          WORKER_BASE_URL: http://127.0.0.1:8793
+          WORKER_API_TOKEN: dantalian-ci-test-token
+        run: node --test tests/cd_metadata_contract.mjs
       - name: Test Worker licenses contract
         env:
           WORKER_BASE_URL: http://127.0.0.1:8793
