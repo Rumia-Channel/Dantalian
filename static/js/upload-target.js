@@ -100,7 +100,8 @@ function uploadTargetContentType(fileName, reportedType) {
 // Worker が許可する用途。音声は `audio`、EPUB は `epub`。拡張子だけでは
 // 決まらない (`.mp4` は動画にも音声にもなる) ため、`audioOnly` の文脈
 // (音声トラックのアップロード) では再生できる拡張子を音声として扱う。
-const UPLOAD_AUDIO_EXTENSIONS = ["mp3", "wav", "wma", "flac", "ogg", "m4a", "mp4", "aac", "opus", "webm"];
+// wma は symphonia にデコーダがなく全バックエンドで処理できないため対象外。
+const UPLOAD_AUDIO_EXTENSIONS = ["mp3", "wav", "flac", "ogg", "m4a", "mp4", "aac", "opus", "webm"];
 
 function uploadTargetPickUploadKind(fileName, reportedType, options = {}) {
     const name = String(fileName ?? "");

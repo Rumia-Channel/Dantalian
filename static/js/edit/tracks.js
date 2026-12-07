@@ -67,7 +67,7 @@ function renderTracksHtml(tracks, editType, parentId) {
                                    <button type="button" class="btn btn-xs btn-ghost" onclick="showTrackMetadata('${editType}',${parentId},${t.id})" title="メタデータ表示">
                                        <span class="material-icons" aria-hidden="true">info</span>
                                    </button>`
-                                : `<label class="btn btn-sm btn-outline-accent" style="cursor:pointer" title="音声ファイルを登録（mp3/wav/wma/flac/ogg/m4a/aac/opus/webm、設定画面の上限まで）">
+                                : `<label class="btn btn-sm btn-outline-accent" style="cursor:pointer" title="音声ファイルを登録（mp3/wav/flac/ogg/m4a/aac/opus/webm、設定画面の上限まで）">
                                        <span class="material-icons" aria-hidden="true">upload</span>
                                        音声
                                        <input type="file" accept="${AUDIO_INPUT_ACCEPT}" hidden onchange="uploadTrackAudio('${editType}',${parentId},${t.id},this)">
@@ -324,7 +324,8 @@ async function moveTrack(parentId, trackId, discNumber, direction, editType) {
     loadAndRenderCdTracks(parentId);
 }
 
-const ALLOWED_AUDIO_EXTS = ["mp3", "wav", "wma", "flac", "ogg", "m4a", "aac", "opus", "webm"];
+// デコードは symphonia (aac/isomp4/flac/mp3/ogg/pcm/vorbis/wav 系) のため wma は扱えない。
+const ALLOWED_AUDIO_EXTS = ["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus", "webm"];
 // ファイル選択の候補は MIME だけでは足りない。Windows のレジストリでは .m4a が
 // audio/mp4 等になるため `audio/m4a` に一致せず、候補から外れてしまう。
 // 拡張子を直接指定して OS の関連付けに依存しないようにする。
