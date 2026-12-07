@@ -201,7 +201,7 @@ export async function mount(root, context) {
             const res = await scope.fetch("/api/authors/merge", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ keep_id: keepId, merge_ids: checked }),
+                body: JSON.stringify({ survivor_id: keepId, duplicate_ids: checked }),
             });
             if (res.ok && scope.isActive()) {
                 setDirty(false);
