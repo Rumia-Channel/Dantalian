@@ -181,3 +181,81 @@ test('a revision changed during generation is not stored under the earlier last_
     assert.equal((await stats()).count, 1);
     assert.equal(fixture.state.sourceDownloads, 2);
 });
+
+test('music deep links and history navigation keep the current audio playing', async () => {
+    fixture.state.cds = [{
+        id: 1, title: 'SPA playback album', media_type: 'cd',
+        tracks: [{ id: 1, track_number: 1, title: 'Continuous track', file_hash: 'fixture.wav', file_name: 'fixture.wav', duration_seconds: 20 }],
+    }];
+    fixture.state.authors = [{ id: 7, name: 'SPA fixture artist' }];
+    try {
+        await page.goto(fixture.origin + '/music?view=grid');
+        const play = page.getByRole('button', { name: 'SPA playback albumを再生' });
+        await play.click({ timeout: 5000 });
+        const currentTime = () => window.DantalianApp.audioRuntime.engine.audio.currentTime;
+        await page.waitForFunction(currentTime, undefined, { timeout: 5000 });
+        const start = await page.evaluate(currentTime);
+        await page.getByRole('button', { name: '一覧に戻る' }).click();
+        await page.locator('#nav-authors').click();
+        await page.getByText('SPA fixture artist', { exact: true }).waitFor();
+        await page.goBack();
+        await play.waitFor();
+        assert.equal(new URL(page.url()).search, '?view=grid');
+        await page.waitForFunction((time) => {
+            const { audio } = window.DantalianApp.audioRuntime.engine;
+            return !audio.paused && audio.currentTime > time;
+        }, start, { timeout: 5000 });
+    } finally {
+        fixture.state.cds = [];
+        fixture.state.authors = [];
+    }
+});
+
+test('reader launch from the catalogue retains the filtered return URL', async () => {
+    fixture.state.catalogue = [{ id: 1, title: 'Immutable S3 EPUB', authors: [] }];
+    try {
+        await page.goto(fixture.origin + '/books?q=Immutable&view=grid');
+        await page.locator('#book-grid').getByText('Immutable S3 EPUB', { exact: true }).click({ timeout: 5000 });
+        await ready();
+        assert.equal(new URL(page.url()).searchParams.get('host-return-to'), '/books/?q=Immutable&view=grid');
+        await page.goBack();
+        await page.locator('#book-grid').getByText('Immutable S3 EPUB', { exact: true }).waitFor();
+        assert.equal(new URL(page.url()).search, '?q=Immutable&view=grid');
+    } finally {
+        fixture.state.catalogue = [];
+    }
+});
+
+test('the visited settings view reloads offline with its saved reader preference', async () => {
+    await page.goto(fixture.origin + '/manage/?tab=settings');
+    await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+    await page.reload();
+    const direction = page.getByRole('button', { name: '左読み（左 → 右）' });
+    await direction.click({ timeout: 5000 });
+    assert.equal(await direction.getAttribute('aria-pressed'), 'true');
+    await context.setOffline(true);
+    await page.reload();
+    await direction.waitFor({ timeout: 5000 });
+    assert.equal(await direction.getAttribute('aria-pressed'), 'true');
+});
+
+test('a waiting PWA update reloads only when the user accepts it', async () => {
+    await page.goto(fixture.origin + '/manage/?tab=settings');
+    await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller), undefined, { timeout: 8000 });
+    const originalVersion = fixture.state.assetVersion;
+    const originalDocument = await page.evaluate(() => performance.timeOrigin);
+    try {
+        fixture.state.assetVersion = 'cache-fixture-next';
+        await page.evaluate(async () => (await navigator.serviceWorker.ready).update());
+        const update = page.getByRole('button', { name: '更新する' });
+        await update.waitFor({ timeout: 8000 });
+        assert.equal(await page.evaluate(() => performance.timeOrigin), originalDocument);
+        assert.equal(await page.evaluate(() => window.DANTALIAN_ASSET_CACHE_KEY), originalVersion);
+        await update.click();
+        await page.waitForFunction(() => window.DANTALIAN_ASSET_CACHE_KEY === 'cache-fixture-next', undefined, { timeout: 8000 });
+        assert.notEqual(await page.evaluate(() => performance.timeOrigin), originalDocument);
+        assert.equal(new URL(page.url()).search, '?tab=settings');
+    } finally {
+        fixture.state.assetVersion = originalVersion;
+    }
+});

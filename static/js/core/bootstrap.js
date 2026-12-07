@@ -106,14 +106,6 @@ export function bootstrapApp() {
     const reader = new ReaderController();
     const actionHandlers = new Map();
 
-    const showActionNotice = (options, onAction) => {
-        const created = notifications.show(options);
-        if (typeof onAction === "function") {
-            actionHandlers.set(created.id, onAction);
-        }
-        return created;
-    };
-
     const syncNotices = () => renderNotifications(notificationsEl, notifications, uploads, actionHandlers);
     notifications.subscribe(syncNotices);
     uploads.subscribe(syncNotices);
@@ -128,22 +120,20 @@ export function bootstrapApp() {
     // 4. Service Worker 更新通知（再生中は無条件リロードせずユーザー承認で適用）
     const showSwUpdateBanner = (applyUpdate) => {
         const playing = Boolean(audioRuntime?.engine?.isPlaying);
-        showActionNotice(
-            {
-                id: "sw-update",
-                type: "info",
-                message: playing
-                    ? "新しいバージョンが利用可能です（再生が途切れないタイミングで更新できます）。"
-                    : "新しいバージョンが利用可能です。",
-                action: { label: "更新する" },
-                timeoutMs: 0,
-            },
-            () => {
-                actionHandlers.delete("sw-update");
-                notifications.dismiss("sw-update");
-                if (typeof applyUpdate === "function") applyUpdate();
-            },
-        );
+        actionHandlers.set("sw-update", () => {
+            actionHandlers.delete("sw-update");
+            notifications.dismiss("sw-update");
+            applyUpdate();
+        });
+        notifications.show({
+            id: "sw-update",
+            type: "info",
+            message: playing
+                ? "新しいバージョンが利用可能です（再生が途切れないタイミングで更新できます）。"
+                : "新しいバージョンが利用可能です。",
+            action: { label: "更新する" },
+            timeoutMs: 0,
+        });
     };
     window.addEventListener("dantalian:sw-update-available", (event) => {
         showSwUpdateBanner(event?.detail?.applyUpdate);
@@ -159,7 +149,6 @@ export function bootstrapApp() {
         settings,
         uploads,
         notifications,
-        showActionNotice,
         reader,
         audioRuntime,
         playerUI,

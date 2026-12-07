@@ -180,11 +180,11 @@ export async function mount(root, context) {
         }
     };
 
+    const keys = booksOnly
+        ? ["series", "grandSeries", "storageLocations", "books"]
+        : ["series", "grandSeries", "storageLocations", "labels", "cds", "books"];
     const loadCatalogue = async ({ force = false } = {}) => {
         if (!scope.isActive()) return false;
-        const keys = booksOnly
-            ? ["series", "grandSeries", "storageLocations", "books"]
-            : ["series", "grandSeries", "storageLocations", "labels", "cds", "books"];
         const results = await Promise.allSettled(
             keys.map((key) => services.library.get(key, { force, signal: scope.signal })),
         );
@@ -215,7 +215,7 @@ export async function mount(root, context) {
     });
 
     // Web 小説 (narou.rs) の 5 分更新タイマーとタブ復帰再取得を画面スコープで管理。
-    scope.setInterval(() => {
+    scope.interval(() => {
         if (document.visibilityState === "visible" && typeof window.refreshNarouCatalogue === "function") {
             void window.refreshNarouCatalogue();
         }
@@ -233,7 +233,7 @@ export async function mount(root, context) {
 
     const unsubStore = services.library.subscribe((event) => {
         if (!scope.isActive()) return;
-        if (event && (event.type === "invalidated" || event.type === "cleared")) {
+        if (event.type === "cleared" || (event.type === "invalidate" && event.keys.some((key) => keys.includes(key)))) {
             void loadCatalogue({ force: false });
         }
     });

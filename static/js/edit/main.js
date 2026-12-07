@@ -497,6 +497,13 @@ async function removeAuthorFromBook(bookId, authorId) {
     } catch {}
 }
 
+function finishEditSave(form) {
+    if (!form.isConnected) return;
+    const router = window.DantalianApp.router;
+    router.markDirty(false);
+    void router.navigate("/");
+}
+
 async function saveBook(e, bookId) {
     e.preventDefault();
 
@@ -525,7 +532,7 @@ async function saveBook(e, bookId) {
             body: JSON.stringify(body),
         });
         if (res.ok) {
-            window.location.href = "/";
+            finishEditSave(e.target);
         } else {
             const data = await res.json().catch(() => ({}));
             alert(`書籍情報の保存に失敗しました（HTTP ${res.status}）: ${data.error || "不明なエラー"}`);
@@ -962,7 +969,7 @@ async function saveCd(e, cdId) {
             body: JSON.stringify(body),
         });
         if (res.ok) {
-            window.location.href = "/";
+            finishEditSave(e.target);
         } else {
             const error = await res.json().catch(() => ({}));
             alert(`CD情報の保存に失敗しました (HTTP ${res.status}): ${error.error || ""}`);

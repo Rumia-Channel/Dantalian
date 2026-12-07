@@ -6,13 +6,7 @@ use std::process::Command;
 fn main() {
     let html_files = [
         "static/index.html",
-        "static/books/index.html",
         "static/reader/index.html",
-        "static/register/index.html",
-        "static/manage/index.html",
-        "static/edit/index.html",
-        "static/authors/index.html",
-        "static/music/index.html",
         "static/licenses/index.html",
     ];
 
@@ -54,7 +48,6 @@ fn main() {
         "static/js/series.js",
         "static/js/storage-locations.js",
         "static/js/labels.js",
-        "static/js/catalogue-controls.js",
         "static/js/book-grid.js",
         "static/js/detail.js",
         "static/js/book-links.js",
@@ -69,7 +62,6 @@ fn main() {
         "static/js/epub-cache-reader.js",
         "static/js/epub-cache-bibi.js",
         "static/js/epub-cache-manage.js",
-        "static/js/authors.js",
         "static/js/edit/copies.js",
         "static/js/edit/track-duration.js",
         "static/js/edit/tracks.js",
@@ -91,7 +83,6 @@ fn main() {
         "static/js/player/ui.js",
         "static/js/music/playlists.js",
         "static/js/music/playlist-editor.js",
-        "static/js/music/main.js",
         "static/js/licenses.js",
         "static/js/core/lifecycle.js",
         "static/js/core/assets.js",
@@ -105,7 +96,6 @@ fn main() {
         "static/js/pages/edit.js",
         "static/js/pages/manage.js",
         "static/js/pages/licenses.js",
-        "static/js/app.js",
         "static/js/theme.js",
         "static/js/pwa.js",
         "static/sw.js",

@@ -9,18 +9,6 @@ const SW_VERSION = "ASSET_VERSION";
 const CACHE_PREFIX = "dantalian-shell-";
 const SHELL_CACHE = `${CACHE_PREFIX}${SW_VERSION}`;
 
-const APP_SHELL_URLS = [
-    "/",
-    `/favicon.svg?v=${SW_VERSION}`,
-    `/css/base.css?v=${SW_VERSION}`,
-    `/css/auth.css?v=${SW_VERSION}`,
-    `/css/settings.css?v=${SW_VERSION}`,
-    `/css/player.css?v=${SW_VERSION}`,
-    `/css/player-queue.css?v=${SW_VERSION}`,
-    `/css/app-shell.css?v=${SW_VERSION}`,
-    `/css/responsive.css?v=${SW_VERSION}`,
-];
-
 const BYPASS_PREFIXES = [
     "/api/",
     "/audio/",
@@ -69,20 +57,29 @@ function shouldBypass(request, url) {
     return false;
 }
 
+function isCurrentAsset(response) {
+    return response.ok && response.type === "basic"
+        && response.headers.get("X-Dantalian-Asset-Version") === SW_VERSION;
+}
+
 self.addEventListener("install", (event) => {
     event.waitUntil((async () => {
-        try {
-            const cache = await caches.open(SHELL_CACHE);
-            await Promise.allSettled(
-                APP_SHELL_URLS.map((url) => cache.add(new Request(url, { cache: "reload" }))),
-            );
-        } catch {}
-        // 初回インストール（既存クライアント未制御）のときだけ即座に有効化する。
-        // 既存タブが再生中の場合は待機し、ユーザー承認の SKIP_WAITING を待つ。
-        const existingClients = await self.clients.matchAll({ type: "window" });
-        if (existingClients.length === 0) {
-            await self.skipWaiting();
+        const shell = await fetch("/", { cache: "reload" });
+        if (!isCurrentAsset(shell)) throw new Error("App Shell version mismatch");
+        const html = await shell.clone().text();
+        const urls = new Set();
+        for (const [, value] of html.matchAll(/"(\/[^"\s]+\?v=[^"\s]+)"/g)) {
+            const url = new URL(value, self.location.origin);
+            if (url.origin === self.location.origin && isVersionedStaticAsset(url)
+                && url.searchParams.get("v") === SW_VERSION) urls.add(url.href);
         }
+        const cache = await caches.open(SHELL_CACHE);
+        await Promise.all(Array.from(urls, async (url) => {
+            const asset = await fetch(url, { cache: "reload" });
+            if (!isCurrentAsset(asset)) throw new Error(`App Shell asset version mismatch: ${url}`);
+            await cache.put(url, asset);
+        }));
+        await cache.put("/", shell);
     })());
 });
 
@@ -122,10 +119,8 @@ self.addEventListener("fetch", (event) => {
             const cache = await caches.open(SHELL_CACHE);
             const cached = await cache.match(request);
             if (cached) return cached;
-            const response = await fetch(request);
-            if (response && response.ok && response.type === "basic") {
-                cache.put(request, response.clone()).catch(() => {});
-            }
+            const response = await fetch(request, { cache: "no-store" });
+            if (isCurrentAsset(response)) await cache.put(request, response.clone()).catch(() => {});
             return response;
         })());
         return;
@@ -135,12 +130,7 @@ self.addEventListener("fetch", (event) => {
     if (request.mode === "navigate" && SPA_NAV_PATHS.has(url.pathname)) {
         event.respondWith((async () => {
             try {
-                const response = await fetch(request);
-                if (response && response.ok && response.type === "basic") {
-                    const cache = await caches.open(SHELL_CACHE);
-                    cache.put("/", response.clone()).catch(() => {});
-                }
-                return response;
+                return await fetch(request);
             } catch {
                 const cache = await caches.open(SHELL_CACHE);
                 return (await cache.match("/")) || new Response("Offline", { status: 503 });

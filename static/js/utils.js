@@ -1,9 +1,10 @@
-let allBooks = [];
-let allCds = [];
-let allSeries = [];
-let allGrandSeries = [];
-let allStorageLocations = [];
-let allLabels = [];
+// LibraryStore writes these same bindings through window for classic-script views.
+var allBooks = [];
+var allCds = [];
+var allSeries = [];
+var allGrandSeries = [];
+var allStorageLocations = [];
+var allLabels = [];
 let previewAudio = null;
 let previewAudioButton = null;
 const dataLoadErrors = {};

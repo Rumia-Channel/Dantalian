@@ -248,7 +248,7 @@ function bindDiagnosticsPanel(root, scope, audioRuntime) {
             link.href = url;
             link.download = `dantalian-playback-diagnostics-${Date.now()}.json`;
             link.click();
-            scope.setTimeout(() => scope.revokeObjectUrl(url), 1000);
+            scope.timeout(() => scope.revokeObjectUrl(url), 1000);
         });
     }
     if (clearBtn) {
@@ -298,7 +298,7 @@ export async function mount(root, context) {
     bindDiagnosticsPanel(root, scope, services.audioRuntime);
 
     // 読書設定（PDF・画像ZIP 読み方向）
-    window.dantalianReaderPreferences?.initControls?.(scope.signal);
+    window.dantalianReaderPreferences.initControls(root, scope.signal);
 
     // Enter キーによる即時作成（従来 DOMContentLoaded 依存だったバインドを RouteScope 管理へ）
     const enterActions = [

@@ -10,20 +10,18 @@
         }
     }
 
-    function syncControls() {
-        const selected = direction();
-        document.querySelectorAll("[data-reader-direction]").forEach((button) => {
-            const active = button.dataset.readerDirection === selected;
-            button.classList.toggle("active", active);
-            button.setAttribute("aria-pressed", String(active));
-        });
-    }
-
-    function initControls(signal) {
-        const controls = document.getElementById("reader-direction-controls");
+    function initControls(root, signal) {
+        const controls = root.querySelector("#reader-direction-controls");
         if (!controls) return;
-        const status = document.getElementById("reader-direction-status");
-        const opts = signal ? { signal } : undefined;
+        const status = root.querySelector("#reader-direction-status");
+        const syncControls = () => {
+            const selected = direction();
+            controls.querySelectorAll("[data-reader-direction]").forEach((button) => {
+                const active = button.dataset.readerDirection === selected;
+                button.classList.toggle("active", active);
+                button.setAttribute("aria-pressed", String(active));
+            });
+        };
         controls.addEventListener("click", (event) => {
             const button = event.target.closest("[data-reader-direction]");
             if (!button) return;
@@ -36,24 +34,12 @@
                 status.className = "settings-msg settings-msg--error";
                 status.textContent = "保存できませんでした。ブラウザのストレージ設定を確認してください。";
             }
-        }, opts);
+        }, { signal });
+        window.addEventListener("storage", (event) => {
+            if (event.key === STORAGE_KEY || event.key === null) syncControls();
+        }, { signal });
         syncControls();
     }
 
-    window.addEventListener("storage", (event) => {
-        if (event.key === STORAGE_KEY || event.key === null) syncControls();
-    });
-    if (!window.DANTALIAN_SPA) {
-        if (document.readyState === "loading") {
-            document.addEventListener("DOMContentLoaded", () => initControls(), { once: true });
-        } else {
-            initControls();
-        }
-    }
-
-    window.dantalianReaderPreferences = {
-        get direction() { return direction(); },
-        initControls,
-        syncControls,
-    };
+    window.dantalianReaderPreferences = { get direction() { return direction(); }, initControls };
 })();

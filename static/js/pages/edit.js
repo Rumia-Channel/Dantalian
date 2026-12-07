@@ -38,9 +38,6 @@ export async function mount(root, context) {
         if (e.target.type === "file") return;
         if (e.target.closest("form")) router?.markDirty?.(true);
     });
-    scope.on(container, "submit", () => {
-        router?.markDirty?.(false);
-    });
 
     const editHandle = typeof window.mountEditPage === "function"
         ? await window.mountEditPage({

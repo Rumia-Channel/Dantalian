@@ -9,7 +9,8 @@ const projectDir = resolve(workerDir, "..");
 const sourceDir = join(projectDir, "static");
 const outputDir = join(workerDir, "public");
 const assetVersionPath = join(workerDir, ".asset-version");
-const licenseInputFiles = [
+const buildInputs = [
+    fileURLToPath(import.meta.url),
     join(projectDir, "about.hbs"),
     join(projectDir, "about.toml"),
     join(projectDir, "LICENSE"),
@@ -51,7 +52,7 @@ async function filesUnder(directory) {
 
 const sourceFiles = await filesUnder(sourceDir);
 const hash = createHash("sha256");
-for (const sourceFile of [...sourceFiles, ...licenseInputFiles]) {
+for (const sourceFile of [...sourceFiles, ...buildInputs]) {
     hash.update(relative(projectDir, sourceFile).replaceAll("\\", "/"));
     hash.update(await readFile(sourceFile));
 }
@@ -74,6 +75,7 @@ if (previousAssetVersion.trim() === assetVersion && await readFile(join(outputDi
 // 許可する必要がある（リダイレクト先も CSP の検査対象）。
 const securityHeaders = [
     "/*",
+    `  X-Dantalian-Asset-Version: ${assetVersion}`,
     "  X-Content-Type-Options: nosniff",
     "  X-Frame-Options: SAMEORIGIN",
     "  Referrer-Policy: same-origin",
@@ -101,11 +103,27 @@ const securityHeaders = [
     "  Cache-Control: public, max-age=31536000, immutable",
     "/fonts/*",
     "  Cache-Control: public, max-age=2592000",
+    "/",
+    "  Cache-Control: no-cache",
+    "/books/",
+    "  Cache-Control: no-cache",
+    "/music/",
+    "  Cache-Control: no-cache",
+    "/authors/",
+    "  Cache-Control: no-cache",
+    "/register/",
+    "  Cache-Control: no-cache",
+    "/edit/",
+    "  Cache-Control: no-cache",
+    "/manage/",
+    "  Cache-Control: no-cache",
+    "/sw.js",
+    "  Cache-Control: no-cache",
     "",
 ].join("\n");
 
-await mkdir(outputDir, { recursive: true });
-await rm(join(outputDir, "vendor", "bibi"), { recursive: true, force: true });
+// public は生成物専用。削除した画面やアセットを次のビルドに持ち越さない。
+await rm(outputDir, { recursive: true, force: true });
 await cp(sourceDir, outputDir, { recursive: true });
 await cp(join(projectDir, "LICENSE"), join(outputDir, "LICENSE"));
 await cp(join(projectDir, "NOTICE"), join(outputDir, "NOTICE"));
@@ -141,6 +159,22 @@ for (const sourceFile of sourceFiles.filter((file) => file.endsWith(".html"))) {
     const html = await readFile(outputFile, "utf8");
     await writeFile(outputFile, html.replaceAll("ASSET_VERSION", assetVersion));
 }
+
+// 既知の SPA ルートへ共通 App Shell (static/index.html) を配置する。
+// 存在しない API や静的アセットへ App Shell を誤配信しないため、ワイルドカードフォールバックは使わない。
+const appShellHtml = await readFile(join(outputDir, "index.html"), "utf8");
+const spaRouteDirs = ["books", "music", "authors", "register", "edit", "manage"];
+for (const dir of spaRouteDirs) {
+    const routeDir = join(outputDir, dir);
+    await mkdir(routeDir, { recursive: true });
+    await writeFile(join(routeDir, "index.html"), appShellHtml);
+}
+
+// Service Worker 内のバージョン文字列も App Shell と一致させる。
+const swOutputPath = join(outputDir, "sw.js");
+const swSource = await readFile(swOutputPath, "utf8");
+await writeFile(swOutputPath, swSource.replaceAll("ASSET_VERSION", assetVersion));
+
 await writeFile(assetVersionPath, `${assetVersion}\n`);
 
 console.log(`Prepared Worker assets: ${assetVersion}`);

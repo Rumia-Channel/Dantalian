@@ -182,7 +182,7 @@ function renderDetail(book, copies, currentSeries, currentGrandSeries, tracks) {
     }
 
     const authorLinks = book.authors && book.authors.length > 0
-        ? book.authors.map((a) => `<span class="detail-author-link" onclick="location.href='/authors/?edit=${a.id}'">${escapeHtml(a.name)}</span>`).join(", ")
+        ? book.authors.map((a) => `<a class="detail-author-link" href="/authors/?edit=${encodeURIComponent(a.id)}">${escapeHtml(a.name)}</a>`).join(", ")
         : "";
 
     let copiesHtml = "";
@@ -446,7 +446,7 @@ function renderCdDetail(cd, currentSeries, tracks) {
     if (cd.catalog_number) metaParts.push(`<div><span class="detail-meta-label">品番</span>${escapeHtml(cd.catalog_number)}</div>`);
 
     const authorLinks = cd.authors && cd.authors.length > 0
-        ? cd.authors.map((a) => `<span class="detail-author-link" onclick="location.href='/authors/?edit=${a.id}'">${escapeHtml(a.name)}</span>`).join(", ")
+        ? cd.authors.map((a) => `<a class="detail-author-link" href="/authors/?edit=${encodeURIComponent(a.id)}">${escapeHtml(a.name)}</a>`).join(", ")
         : (getCdArtistName(cd) ? escapeHtml(getCdArtistName(cd)) : "");
 
     let tracksHtml = "";

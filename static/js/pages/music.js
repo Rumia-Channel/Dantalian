@@ -409,7 +409,7 @@ export async function mount(root, context) {
             return false;
         }
 
-        allAlbums = Array.isArray(cdsResult.value) ? cdsResult.value : [];
+        allAlbums = cdsResult.value.items;
         window.musicAlbums = allAlbums;
         if (player) player.setAlbums(playableAlbums());
         renderGrid();
@@ -434,7 +434,7 @@ export async function mount(root, context) {
 
     const unsubStore = services.library.subscribe((event) => {
         if (!scope.isActive()) return;
-        if (event && (event.type === "invalidated" || event.type === "cleared")) {
+        if (event.type === "cleared" || (event.type === "invalidate" && event.keys.includes("cds"))) {
             void loadMusic({ force: false });
         }
     });

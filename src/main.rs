@@ -2,7 +2,11 @@
 
 mod epub;
 
-use axum::{Router, response::Html};
+use axum::{
+    Router,
+    http::{HeaderValue, header},
+    response::{Html, IntoResponse},
+};
 use dantalian::db::Db;
 use dantalian::{AppState, api, audio_encoding, backup, media_sync};
 use reqwest::Client;
@@ -20,40 +24,36 @@ fn serve_html(path: &str) -> Html<String> {
     Html(html.replace("ASSET_VERSION", ASSET_VERSION))
 }
 
-async fn serve_index() -> Html<String> {
-    serve_html("static/index.html")
-}
-
-async fn serve_books() -> Html<String> {
-    serve_html("static/books/index.html")
+async fn serve_app_shell() -> impl IntoResponse {
+    (
+        [
+            (header::CACHE_CONTROL.as_str(), "no-cache"),
+            ("x-dantalian-asset-version", ASSET_VERSION),
+        ],
+        Html(include_str!("../static/index.html").replace("ASSET_VERSION", ASSET_VERSION)),
+    )
 }
 
 async fn serve_reader() -> Html<String> {
     serve_html("static/reader/index.html")
 }
 
-async fn serve_register() -> Html<String> {
-    serve_html("static/register/index.html")
-}
-
-async fn serve_manage() -> Html<String> {
-    serve_html("static/manage/index.html")
-}
-
-async fn serve_edit() -> Html<String> {
-    serve_html("static/edit/index.html")
-}
-
-async fn serve_authors() -> Html<String> {
-    serve_html("static/authors/index.html")
-}
-
-async fn serve_music() -> Html<String> {
-    serve_html("static/music/index.html")
-}
-
 async fn serve_licenses() -> Html<String> {
     Html(GENERATED_LICENSE_HTML.to_owned())
+}
+
+async fn serve_sw() -> impl IntoResponse {
+    let body = include_str!("../static/sw.js").replace("ASSET_VERSION", ASSET_VERSION);
+    (
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/javascript; charset=utf-8"),
+            ),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
+        ],
+        body,
+    )
 }
 
 #[tokio::main]
@@ -223,25 +223,26 @@ async fn main() {
     let shutdown_db = state.db.clone();
 
     let app = Router::new()
-        .route("/", axum::routing::get(serve_index))
-        .route("/books", axum::routing::get(serve_books))
-        .route("/books/", axum::routing::get(serve_books))
+        .route("/", axum::routing::get(serve_app_shell))
+        .route("/books", axum::routing::get(serve_app_shell))
+        .route("/books/", axum::routing::get(serve_app_shell))
         .route("/reader", axum::routing::get(serve_reader))
         .route("/reader/", axum::routing::get(serve_reader))
-        .route("/register", axum::routing::get(serve_register))
-        .route("/register/", axum::routing::get(serve_register))
-        .route("/manage", axum::routing::get(serve_manage))
-        .route("/manage/", axum::routing::get(serve_manage))
+        .route("/register", axum::routing::get(serve_app_shell))
+        .route("/register/", axum::routing::get(serve_app_shell))
+        .route("/manage", axum::routing::get(serve_app_shell))
+        .route("/manage/", axum::routing::get(serve_app_shell))
         .route("/licenses", axum::routing::get(serve_licenses))
         .route("/licenses/", axum::routing::get(serve_licenses))
+        .route("/sw.js", axum::routing::get(serve_sw))
         .route_service("/LICENSE", ServeFile::new("LICENSE"))
         .route_service("/NOTICE", ServeFile::new("NOTICE"))
-        .route("/edit", axum::routing::get(serve_edit))
-        .route("/edit/", axum::routing::get(serve_edit))
-        .route("/authors", axum::routing::get(serve_authors))
-        .route("/authors/", axum::routing::get(serve_authors))
-        .route("/music", axum::routing::get(serve_music))
-        .route("/music/", axum::routing::get(serve_music))
+        .route("/edit", axum::routing::get(serve_app_shell))
+        .route("/edit/", axum::routing::get(serve_app_shell))
+        .route("/authors", axum::routing::get(serve_app_shell))
+        .route("/authors/", axum::routing::get(serve_app_shell))
+        .route("/music", axum::routing::get(serve_app_shell))
+        .route("/music/", axum::routing::get(serve_app_shell))
         .nest("/api", api::routes())
         .nest_service("/images", ServeDir::new(images_dir_arc.as_ref()))
         .nest_service("/audio", ServeDir::new(audio_dir_arc.as_ref()))

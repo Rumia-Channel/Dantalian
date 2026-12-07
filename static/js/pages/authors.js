@@ -29,9 +29,9 @@ export async function mount(root, context) {
 
     const loadAuthors = async (force = false) => {
         try {
-            const list = await services.library.get("authors", { force, signal: scope.signal });
+            const { items } = await services.library.get("authors", { force, signal: scope.signal });
             if (!scope.isActive()) return;
-            authors = Array.isArray(list) ? list : [];
+            authors = items;
         } catch {
             if (!scope.isActive()) return;
             authors = [];

@@ -59,12 +59,22 @@ const SECURITY_HEADERS: [(&str, &str); 5] = [
 pub async fn security_headers(request: Request, next: Next) -> Response {
     let versioned_asset = is_versioned_asset(request.uri().path());
     let api_response = request.uri().path().starts_with("/api/");
+    let shell_asset = versioned_asset
+        || request.uri().path() == "/favicon.svg"
+        || request.uri().path().starts_with("/icons/");
     let mut response = next.run(request).await;
+    let versioned_response = shell_asset && response.status().is_success();
     let headers = response.headers_mut();
     for (name, value) in SECURITY_HEADERS {
         headers
             .entry(HeaderName::from_static(name))
             .or_insert_with(|| HeaderValue::from_static(value));
+    }
+    if versioned_response {
+        headers.insert(
+            HeaderName::from_static("x-dantalian-asset-version"),
+            HeaderValue::from_static(env!("ASSET_VERSION")),
+        );
     }
     if api_response {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
