@@ -82,6 +82,7 @@ fn main() {
         "static/js/player/media-session.js",
         "static/js/player/audiobook-progress.js",
         "static/js/player/engine.js",
+        "static/js/player/runtime.js",
         "static/js/player/ui.js",
         "static/js/music/playlists.js",
         "static/js/music/playlist-editor.js",
