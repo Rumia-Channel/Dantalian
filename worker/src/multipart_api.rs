@@ -408,7 +408,9 @@ fn extension_for(request: &MultipartInitRequest, kind: ObjectKind) -> Result<Str
     Ok(extension)
 }
 
-const AUDIO_EXTENSIONS: [&str; 8] = ["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus", "webm"];
+const AUDIO_EXTENSIONS: [&str; 9] = [
+    "mp3", "wav", "flac", "ogg", "m4a", "mp4", "aac", "opus", "webm",
+];
 
 /// Audio content types accepted for presigned audio sessions. The extension is
 /// what identifies the media, so a generic binary type is accepted too.
