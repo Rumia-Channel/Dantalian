@@ -29,6 +29,16 @@ Native / Worker 両ランタイムの運用仕様、ストレージ・アップ�
 - 登録・編集後の別タブ更新やブラウザの「戻る（BFCache）」復元時は、`storage` / `visibilitychange` / `pageshow` イベントで一覧を自動再取得します（非表示タブは表示時まで遅延）。
 - 静的アセット（HTML / CSS / JS / フォント）は `ASSET_VERSION` ハッシュによるキャッシュバスタ（`?v=...`）を使用します。Worker では `worker/public/_headers` でバージョン付きアセットに `immutable` キャッシュを付与します。
 
+### 画面遷移・PWA 更新
+
+- 一覧・本・音楽・アーティスト・登録・編集・管理の URL は、直接開いた場合も同じアプリを起動します。アプリ内の画面遷移では再生中の音声とキューを維持します。
+- `/reader/` と Bibi は別ページのままです。同じタブでリーダーを開くと再生は途切れます。ライセンスはアプリ内から閲覧でき、直接開いた場合は従来どおりライセンス文書を表示します。
+- PWA の更新は画面の「更新する」を選んだときに適用されます。オフライン時は保存済みのアプリ画面を表示できますが、API データや書籍・音声の配信は Service Worker の対象外です。
+- 更新待ちの間、旧タブに未取得の画面を開くと、新旧の画面コードを混ぜずに読み込みエラーを表示します。再生を止められるタイミングで「更新する」を選ぶと、その画面を新しい版で開き直せます。
+- App Shell のルーターは History API で画面モジュールを開き、離脱時に画面固有のイベント・タイマーを解放します。未保存フォームを戻る／進むで離れる場合は破棄を確認します。書籍・音楽等の一覧は共有ストアがキャッシュし、変更通知で無効化します。
+- 音声エンジンと `HTMLAudioElement` は画面ではなく App Shell が所有します。曲終了時は次曲の事前解決済み音源を優先し、未取得なら既知の音源候補から同期的に切り替えます。iOS／iPadOS では AudioContext の中断を避ける Native Media モードが既定です。Web Audio モードはアプリ内の音量調整が必要な場合に選べます。
+- 管理画面の再生診断で音源解決・曲送り・再生拒否を確認できます。自動テストは OS が JavaScript を停止する実機の画面ロック試験を代替しません。リーダー内での再生維持には将来の埋め込みアダプター、OS 停止中の曲送りには HLS 等の連続ストリームの評価が必要です。
+
 ---
 
 ## 2. アップロード上限と送信経路
@@ -176,6 +186,10 @@ node --test worker/tests/player_volume_unit.mjs
 node --test worker/tests/audio_source_selection_unit.mjs
 node --test worker/tests/upload_target_unit.mjs
 node --test worker/tests/upload_integration_unit.mjs
+
+# SPA・永続プレイヤーのユニットテストとブラウザ統合テスト
+npm run test:spa
+node scripts/epub-cache/browser.test.mjs --bibi-source .tmp/bibi-source
 
 # Worker ビルド後のコントラクトテスト
 node --test worker/tests/ndl_api_contract.mjs

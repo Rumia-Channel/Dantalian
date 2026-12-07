@@ -788,3 +788,15 @@ function removeManualCdTrack(idx) {
     manualCdTracks.splice(idx, 1);
     renderManualCdTracks();
 }
+
+window.resetRegisterManual = function resetRegisterManual() {
+    manualRendered = false;
+    manualBookCoverFile = null;
+    manualCdCoverFile = null;
+    manualAuthorIds = [];
+    manualCdTracks = [];
+    if (manualCoverPreview && manualCoverPreview.startsWith("blob:")) {
+        try { URL.revokeObjectURL(manualCoverPreview); } catch {}
+    }
+    manualCoverPreview = null;
+};

@@ -1,0 +1,126 @@
+/* Persistent App Shell, SPA route outlet, non-blocking notifications, and diagnostics UI */
+
+.settings-route-slot {
+    display: contents;
+}
+
+#route-outlet {
+    outline: none;
+    min-height: 1px;
+}
+
+.app-notifications {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin: 0.5rem 0;
+}
+
+.app-notifications:empty {
+    display: none;
+    margin: 0;
+}
+
+.app-notice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.65rem 0.9rem;
+    border-radius: var(--radius-md, 0.5rem);
+    border: 1px solid var(--color-border-light, rgba(255, 255, 255, 0.14));
+    background: var(--color-bg-surface, rgba(20, 24, 38, 0.9));
+    color: var(--color-text, #f0f4ff);
+    font-size: 0.875rem;
+    line-height: 1.45;
+}
+
+.app-notice--warning {
+    border-color: rgba(245, 158, 11, 0.45);
+}
+
+.app-notice--error {
+    border-color: rgba(239, 68, 68, 0.5);
+}
+
+.app-notice--success {
+    border-color: rgba(34, 197, 94, 0.45);
+}
+
+.app-notice-text {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.app-notice-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-shrink: 0;
+}
+
+.spa-status {
+    max-width: 36rem;
+    margin: 3rem auto;
+    padding: 2rem 1.5rem;
+    text-align: center;
+    border-radius: var(--radius-lg, 0.75rem);
+    border: 1px solid var(--color-border-light, rgba(255, 255, 255, 0.12));
+    background: var(--color-bg-surface, rgba(20, 24, 38, 0.7));
+}
+
+.spa-status h2 {
+    margin: 0 0 0.75rem;
+    font-size: 1.25rem;
+}
+
+.spa-status p {
+    margin: 0 0 1.25rem;
+    color: var(--color-text-dim, rgba(255, 255, 255, 0.72));
+}
+
+.spa-loading {
+    padding: 2rem 1rem;
+    text-align: center;
+    color: var(--color-text-dim, rgba(255, 255, 255, 0.65));
+    font-size: 0.9rem;
+}
+
+/* Playback diagnostics & audio output mode controls inside Manage -> Settings */
+.diagnostics-summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1rem;
+    font-size: 0.82rem;
+    color: var(--color-text-dim, rgba(255, 255, 255, 0.75));
+    margin-bottom: 0.75rem;
+}
+
+.diagnostics-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+}
+
+.diagnostics-log {
+    max-height: 16rem;
+    overflow: auto;
+    padding: 0.75rem;
+    border-radius: var(--radius-sm, 0.375rem);
+    border: 1px solid var(--color-border-light, rgba(255, 255, 255, 0.12));
+    background: rgba(0, 0, 0, 0.25);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.75rem;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-word;
+    margin: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    ::view-transition-old(root),
+    ::view-transition-new(root) {
+        animation: none !important;
+    }
+}

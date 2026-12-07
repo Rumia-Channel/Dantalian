@@ -1,41 +1,25 @@
-<!DOCTYPE html>
-<html lang="ja">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <title>Dantalian - 登録</title>
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=ASSET_VERSION">
-    <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
-    <meta name="theme-color" content="#05070f">
-    <meta name="mobile-web-app-capable" content="yes">
-    <meta name="apple-mobile-web-app-capable" content="yes">
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <meta name="apple-mobile-web-app-title" content="Dantalian">
-    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
-    <script src="/js/theme.js?v=ASSET_VERSION"></script>
-    <link rel="stylesheet" href="/css/base.css?v=ASSET_VERSION">
-    <link rel="stylesheet" href="/css/auth.css?v=ASSET_VERSION">
-    <link rel="stylesheet" href="/css/form.css?v=ASSET_VERSION">
-    <link rel="stylesheet" href="/css/detail.css?v=ASSET_VERSION">
-    <link rel="stylesheet" href="/css/settings.css?v=ASSET_VERSION">
-    <link rel="stylesheet" href="/css/responsive.css?v=ASSET_VERSION">
-</head>
-<body data-active-nav="register">
-    <div id="app">
+// 登録画面 (`/register/`)。
+// 6 つの登録タブ（ISBN / ISDN / CD / オーディオブック / DLsite / 手動）を SPA ライフサイクルで管理し、
+// 未保存入力の離脱確認と Blob URL / リスナーのクリーンアップを行う。
 
+import { RouteScope } from "../core/lifecycle.js";
+import { loadStyles, loadClassicScript } from "../core/assets.js";
+
+function renderRegisterTemplate(root) {
+    root.innerHTML = `
         <div class="register-tabs" role="tablist" aria-label="登録方法">
-            <button class="register-tab active" id="isbn-tab" role="tab" aria-selected="true" aria-controls="isbn-panel" data-tab="isbn">ISBN</button>
-            <button class="register-tab" id="isdn-tab" role="tab" aria-selected="false" aria-controls="isdn-panel" data-tab="isdn">ISDN</button>
-            <button class="register-tab" id="cd-tab" role="tab" aria-selected="false" aria-controls="cd-panel" data-tab="cd">CD</button>
-            <button class="register-tab" id="audiobook-tab" role="tab" aria-selected="false" aria-controls="audiobook-panel" data-tab="audiobook">オーディオブック</button>
-            <button class="register-tab" id="dlsite-tab" role="tab" aria-selected="false" aria-controls="dlsite-panel" data-tab="dlsite">DLsite</button>
-            <button class="register-tab" id="manual-tab" role="tab" aria-selected="false" aria-controls="manual-panel" data-tab="manual">手動</button>
+            <button type="button" class="register-tab active" id="isbn-tab" role="tab" aria-selected="true" aria-controls="isbn-panel" data-tab="isbn">ISBN</button>
+            <button type="button" class="register-tab" id="isdn-tab" role="tab" aria-selected="false" aria-controls="isdn-panel" data-tab="isdn">ISDN</button>
+            <button type="button" class="register-tab" id="cd-tab" role="tab" aria-selected="false" aria-controls="cd-panel" data-tab="cd">CD</button>
+            <button type="button" class="register-tab" id="audiobook-tab" role="tab" aria-selected="false" aria-controls="audiobook-panel" data-tab="audiobook">オーディオブック</button>
+            <button type="button" class="register-tab" id="dlsite-tab" role="tab" aria-selected="false" aria-controls="dlsite-panel" data-tab="dlsite">DLsite</button>
+            <button type="button" class="register-tab" id="manual-tab" role="tab" aria-selected="false" aria-controls="manual-panel" data-tab="manual">手動</button>
         </div>
 
         <section class="register" id="isbn-panel" role="tabpanel" aria-labelledby="isbn-tab">
             <h2>ISBNで登録</h2>
             <form id="register-form">
-                <input type="text" id="isbn-input" aria-label="ISBN" placeholder="ISBN (10桁または13桁)" pattern="[0-9\-]+" required>
+                <input type="text" id="isbn-input" aria-label="ISBN" placeholder="ISBN (10桁または13桁)" pattern="[0-9\\-]+" required>
                 <button type="submit" id="register-btn" class="btn btn-primary">登録</button>
             </form>
             <p id="register-status"></p>
@@ -63,7 +47,7 @@
         <section class="register" id="isdn-panel" role="tabpanel" aria-labelledby="isdn-tab" hidden>
             <h2>ISDNで登録</h2>
             <form id="isdn-form">
-                <input type="text" id="isdn-input" aria-label="ISDN" placeholder="ISDN (13桁)" pattern="[0-9\-]+" required>
+                <input type="text" id="isdn-input" aria-label="ISDN" placeholder="ISDN (13桁)" pattern="[0-9\\-]+" required>
                 <button type="submit" id="isdn-btn" class="btn btn-primary">登録</button>
             </form>
             <p id="isdn-status"></p>
@@ -111,7 +95,7 @@
         <section class="register" id="cd-panel" role="tabpanel" aria-labelledby="cd-tab" hidden>
             <h2>CD (JANで登録)</h2>
             <form id="cd-form">
-                <input type="text" id="cd-input" aria-label="JANコード" placeholder="JANコード (13桁)" pattern="[0-9\-]+" required>
+                <input type="text" id="cd-input" aria-label="JANコード" placeholder="JANコード (13桁)" pattern="[0-9\\-]+" required>
                 <div class="register-parent-row">
                     <label for="cd-parent-book-id">親書籍ID (付属CDの場合):</label>
                     <input type="number" id="cd-parent-book-id" placeholder="書籍ID" min="1" step="1">
@@ -143,8 +127,8 @@
         <section class="register" id="audiobook-panel" role="tabpanel" aria-labelledby="audiobook-tab" hidden>
             <h2>オーディオブック (ISBN / JANで登録)</h2>
             <form id="audiobook-form">
-                <input type="text" id="audiobook-input" aria-label="オーディオブックのISBN" placeholder="ISBN (10桁または13桁)" pattern="[0-9\-]+">
-                <input type="text" id="audiobook-jan-input" aria-label="オーディオブックのJANコード" placeholder="JANコード" pattern="[0-9\-]+">
+                <input type="text" id="audiobook-input" aria-label="オーディオブックのISBN" placeholder="ISBN (10桁または13桁)" pattern="[0-9\\-]+">
+                <input type="text" id="audiobook-jan-input" aria-label="オーディオブックのJANコード" placeholder="JANコード" pattern="[0-9\\-]+">
                 <div class="register-parent-row">
                     <label for="audiobook-parent-book-id">親書籍ID (原作):</label>
                     <input type="number" id="audiobook-parent-book-id" placeholder="書籍ID" min="1" step="1">
@@ -153,22 +137,60 @@
             </form>
             <p id="audiobook-status"></p>
         </section>
-    </div>
-    <script src="/js/header.js?v=ASSET_VERSION"></script>
-    <script src="/js/auth.js?v=ASSET_VERSION"></script>
-    <script src="/js/pwa.js?v=ASSET_VERSION"></script>
-    <script src="/js/utils.js?v=ASSET_VERSION"></script>
-    <script src="/js/searchable-select.js?v=ASSET_VERSION"></script>
-    <script src="/js/settings.js?v=ASSET_VERSION"></script>
-    <script src="/js/upload-target.js?v=ASSET_VERSION"></script>
-    <script src="/js/upload.js?v=ASSET_VERSION"></script>
-    <script src="/js/register/tabs.js?v=ASSET_VERSION"></script>
-    <script src="/js/register/isbn.js?v=ASSET_VERSION"></script>
-    <script src="/js/register/isdn.js?v=ASSET_VERSION"></script>
-    <script src="/js/register/dlsite.js?v=ASSET_VERSION"></script>
-    <script src="/js/register/cd-candidates.js?v=ASSET_VERSION"></script>
-    <script src="/js/register/cd.js?v=ASSET_VERSION"></script>
-    <script src="/js/register/audiobook.js?v=ASSET_VERSION"></script>
-    <script src="/js/register/manual.js?v=ASSET_VERSION"></script>
-</body>
-</html>
+    `;
+}
+
+export async function mount(root, context) {
+    const scope = new RouteScope({ signal: context.signal });
+    const router = context.router || context.services?.router;
+
+    await Promise.all([
+        loadStyles(["/css/form.css", "/css/detail.css"]),
+        loadClassicScript("/js/searchable-select.js"),
+        loadClassicScript("/js/upload-target.js"),
+        loadClassicScript("/js/upload.js"),
+        loadClassicScript("/js/register/tabs.js"),
+        loadClassicScript("/js/register/isbn.js"),
+        loadClassicScript("/js/register/isdn.js"),
+        loadClassicScript("/js/register/dlsite.js"),
+        loadClassicScript("/js/register/cd-candidates.js"),
+        loadClassicScript("/js/register/cd.js"),
+        loadClassicScript("/js/register/audiobook.js"),
+        loadClassicScript("/js/register/manual.js"),
+    ]);
+    if (!scope.isActive()) {
+        scope.dispose();
+        return { dispose() {} };
+    }
+
+    renderRegisterTemplate(root);
+    window.resetRegisterManual?.();
+    window.initRegisterTabs?.(scope.signal);
+    window.initRegisterIsbn?.(scope.signal);
+    window.initRegisterIsdn?.(scope.signal);
+    window.initRegisterDlsite?.(scope.signal);
+    window.initRegisterCd?.(scope.signal);
+    window.initRegisterAudiobook?.(scope.signal);
+
+    // 未保存入力の検知（登録成功時は自動的に dirty を解除）
+    scope.on(root, "input", (e) => {
+        if (e.target.closest("form")) router?.markDirty?.(true);
+    });
+    scope.on(root, "submit", () => {
+        router?.markDirty?.(false);
+    });
+
+    const tabParam = new URLSearchParams(context.search || window.location.search).get("tab");
+    if (tabParam) {
+        const tabBtn = root.querySelector(`.register-tab[data-tab="${CSS.escape(tabParam)}"]`);
+        if (tabBtn) tabBtn.click();
+    }
+
+    return {
+        dispose() {
+            router?.markDirty?.(false);
+            window.resetRegisterManual?.();
+            scope.dispose();
+        },
+    };
+}

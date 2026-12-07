@@ -14,47 +14,63 @@ function playerPage({
   maxTouchPoints = 5,
   elementVolumeWorks = false,
   volumeReadback = true,
+  engineOptions = {},
 } = {}) {
   const activation = { isActive: false };
   const contexts = [];
+  const elements = [];
 
   class Audio extends EventTarget {
     constructor() {
       super();
       this._volume = 1;
       this._src = "";
+      this.currentSrc = "";
       this.muted = false;
       this.paused = true;
+      this.ended = false;
       this.currentTime = 0;
       this.duration = 30;
       this.readyState = 4;
+      this.playbackRate = 1;
+      this.preload = "metadata";
       this.buffered = { length: 1, start: () => 0, end: () => 30 };
+      elements.push(this);
     }
     get volume() { return volumeReadback ? this._volume : 1; }
     set volume(value) { this._volume = value; }
     get src() { return this._src; }
     set src(value) {
-      this._src = value;
+      this._src = String(value || "");
+      this.currentSrc = this._src;
       this.requestCrossOrigin = this.crossOrigin;
+      if (this._src) this.ended = false;
     }
     load() {}
-    removeAttribute(name) { if (name === "src") this._src = ""; }
+    removeAttribute(name) { if (name === "src") { this._src = ""; this.currentSrc = ""; } }
     pause() { this.paused = true; }
     play() {
       this.paused = false;
+      this.ended = false;
       // Native play events are dispatched after the gesture handler returns.
-      queueMicrotask(() => this.dispatchEvent(new Event("play")));
+      queueMicrotask(() => {
+        this.dispatchEvent(new Event("play"));
+        this.dispatchEvent(new Event("playing"));
+      });
       return Promise.resolve();
     }
   }
 
   class AudioNode {
     connect(destination) { this.destination = destination; return destination; }
+    disconnect() { this.destination = null; }
   }
-  class AudioContext {
+  class AudioContext extends EventTarget {
     constructor() {
+      super();
       this.state = "suspended";
       this.destination = new AudioNode();
+      this.closed = false;
       contexts.push(this);
     }
     createMediaElementSource(audio) {
@@ -69,21 +85,31 @@ function playerPage({
       return node;
     }
     resume() {
-      if (activation.isActive) this.state = "running";
+      if (activation.isActive) {
+        this.state = "running";
+        queueMicrotask(() => this.dispatchEvent(new Event("statechange")));
+      }
+      return Promise.resolve();
+    }
+    close() {
+      this.state = "closed";
+      this.closed = true;
       return Promise.resolve();
     }
   }
 
   const sandbox = vm.createContext({
-    Audio, URL, setTimeout,
+    Audio, URL, setTimeout, clearTimeout, queueMicrotask, Event,
     window: { AudioContext, location: { href: "https://library.test/music/" } },
     navigator: { userAgent, platform, maxTouchPoints, userActivation: activation },
   });
+  sandbox.__engineOptions = engineOptions;
   vm.runInContext(source, sandbox);
-  const engine = vm.runInContext("new PlayerEngine()", sandbox);
+  const engine = vm.runInContext("new PlayerEngine(__engineOptions)", sandbox);
   return {
     engine,
     contexts,
+    elements,
     gesture(callback) {
       activation.isActive = true;
       try { return callback(); } finally { activation.isActive = false; }
@@ -112,38 +138,83 @@ const tracks = [
 ];
 
 for (const [name, options] of [
-  ["desktop-mode iPadOS with writable volume", {}],
-  ["iPhone with writable volume", { userAgent: "Mozilla/5.0 (iPhone) AppleWebKit/605.1.15", platform: "iPhone", maxTouchPoints: 5 }],
-  ["older iPad with read-only volume", { userAgent: "Mozilla/5.0 (iPad) AppleWebKit/605.1.15", platform: "iPad", volumeReadback: false }],
-  ["desktop Safari", { maxTouchPoints: 0, elementVolumeWorks: true }],
+  ["desktop-mode iPadOS", {}],
+  ["iPhone", { userAgent: "Mozilla/5.0 (iPhone) AppleWebKit/605.1.15", platform: "iPhone", maxTouchPoints: 5 }],
+  ["older iPad", { userAgent: "Mozilla/5.0 (iPad) AppleWebKit/605.1.15", platform: "iPad", volumeReadback: false }],
 ]) {
-  test(`${name}: saved volume, adjustment and mute affect audible output`, async () => {
+  test(`${name}: default output is native, creates no AudioContext, and mute uses element muted`, async () => {
     const page = playerPage(options);
     const { engine } = page;
+    assert.equal(engine.outputMode, "native");
+    assert.equal(engine.effectiveOutputMode, "native");
+    assert.equal(engine.supportsElementVolume, false);
+    assert.equal(page.contexts.length, 0, "native mode must not create an AudioContext");
+
     engine.setVolume(0.4);
     engine.loadQueue(tracks);
-    // Start while source resolution is still pending, as the album UI does.
     page.gesture(() => engine.play());
     await settle();
-    assert.equal(page.audibleLevel(), 0.4, "saved volume must apply to the first audible frame");
+    assert.equal(page.contexts.length, 0, "playback must stay on the native path");
+    assert.equal(engine.audio.muted, false);
 
-    engine.setVolume(0.2);
-    assert.equal(page.audibleLevel(), 0.2, "slider movement must attenuate the sound");
     engine.toggleMute();
-    engine.setVolume(0.6);
-    assert.equal(page.audibleLevel(), 0, "changing volume must not defeat mute");
+    assert.equal(engine.audio.muted, true, "iOS native mode controls mute through audio.muted");
+    assert.equal(page.audibleLevel(), 0);
     engine.toggleMute();
-    assert.equal(page.audibleLevel(), 0.6, "unmute must restore the selected level");
-
-    page.gesture(() => engine.next());
-    await settle();
-    assert.equal(page.audibleLevel(), 0.6, "track changes must keep the selected level");
+    assert.equal(engine.audio.muted, false);
+    assert.equal(page.audibleLevel(), 1, "element volume is opaque on iOS, so unmuted native audio is not attenuated");
   });
 }
 
+test("iPadOS webaudio mode uses GainNode volume and keeps it across track changes", async () => {
+  const page = playerPage({ engineOptions: { outputMode: "webaudio" } });
+  const { engine } = page;
+  assert.equal(engine.outputMode, "webaudio");
+  assert.equal(engine.effectiveOutputMode, "webaudio");
+  assert.equal(page.contexts.length, 1);
+
+  engine.setVolume(0.4);
+  engine.loadQueue(tracks);
+  page.gesture(() => engine.play());
+  await settle();
+  assert.equal(page.audibleLevel(), 0.4, "saved volume must apply to the first audible frame");
+
+  engine.setVolume(0.2);
+  assert.equal(page.audibleLevel(), 0.2, "slider movement must attenuate the sound");
+  engine.toggleMute();
+  engine.setVolume(0.6);
+  assert.equal(page.audibleLevel(), 0, "changing volume must not defeat mute");
+  engine.toggleMute();
+  assert.equal(page.audibleLevel(), 0.6, "unmute must restore the selected level");
+
+  page.gesture(() => engine.next());
+  await settle();
+  assert.equal(page.audibleLevel(), 0.6, "track changes must keep the selected level");
+});
+
+test("desktop Safari always uses direct element volume even when webaudio is requested", async () => {
+  const page = playerPage({
+    maxTouchPoints: 0,
+    elementVolumeWorks: true,
+    engineOptions: { outputMode: "webaudio" },
+  });
+  const { engine } = page;
+  assert.equal(engine.supportsElementVolume, true);
+  assert.equal(engine.effectiveOutputMode, "native");
+  assert.equal(page.contexts.length, 0, "desktop must not create an AudioContext");
+
+  engine.setVolume(0.4);
+  engine.loadQueue(tracks);
+  page.gesture(() => engine.play());
+  await settle();
+  assert.equal(page.audibleLevel(), 0.4);
+  engine.toggleMute();
+  assert.equal(page.audibleLevel(), 0);
+});
+
 for (const state of ["suspended", "interrupted"]) {
-  test(`iPadOS: user playback recovers sound from an AudioContext that is ${state}`, async () => {
-    const page = playerPage();
+  test(`iPadOS webaudio: user playback recovers sound from an AudioContext that is ${state}`, async () => {
+    const page = playerPage({ engineOptions: { outputMode: "webaudio" } });
     const { engine } = page;
     engine.setVolume(0.3);
     engine.loadQueue(tracks);
@@ -163,3 +234,35 @@ for (const state of ["suspended", "interrupted"]) {
     assert.equal(page.audibleLevel(), 0.3, "track selection must resume before async source loading");
   });
 }
+
+test("live webaudio to native migration swaps in a fresh element and closes the old AudioContext", async () => {
+  const page = playerPage({ engineOptions: { outputMode: "webaudio" } });
+  const { engine } = page;
+  engine.loadQueue(tracks);
+  page.gesture(() => engine.play());
+  await settle();
+
+  const oldAudio = engine.audio;
+  const context = page.contexts[0];
+  engine.setPosition(12.5);
+  engine.toggleMute();
+  const events = [];
+  engine.on("outputmodechange", (event) => events.push(event));
+
+  assert.equal(engine.setOutputMode("native"), "native");
+  const freshAudio = engine.audio;
+  assert.notEqual(freshAudio, oldAudio, "native restoration must use a fresh HTMLAudioElement");
+  assert.equal(freshAudio.src, oldAudio.src, "src is preserved");
+  assert.equal(freshAudio.currentTime, 12.5, "currentTime is preserved");
+  assert.equal(freshAudio.muted, true, "muted state is preserved");
+  assert.equal(freshAudio.paused, false, "playback continues on the fresh element");
+  assert.equal(oldAudio.paused, true, "old element is stopped");
+  assert.equal(context.closed, true, "old AudioContext is closed");
+  assert.equal(events.length, 1);
+  assert.equal(events[0].effectiveOutputMode, "native");
+
+  await settle();
+  assert.equal(engine.state, "playing", "engine media listeners are attached to the replacement element");
+  oldAudio.dispatchEvent(new Event("pause"));
+  assert.equal(engine.state, "playing", "detached old element no longer drives engine state");
+});

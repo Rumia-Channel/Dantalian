@@ -1,3 +1,4 @@
+window.initRegisterAudiobook = function initRegisterAudiobook(signal) {
 // --- Audiobook registration ---
 const audiobookForm = document.getElementById("audiobook-form");
 const audiobookInput = document.getElementById("audiobook-input");
@@ -80,3 +81,6 @@ audiobookForm.addEventListener("submit", async (e) => {
         audiobookBtn.disabled = false;
     }
 });
+
+};
+if (!window.DANTALIAN_SPA) window.initRegisterAudiobook();

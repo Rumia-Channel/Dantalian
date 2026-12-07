@@ -11,7 +11,9 @@
 //   ・再生中に別CDを開いても、既存キューは変更せずに閲覧だけ行う。
 //   ・一覧に戻ると下部ミニバーで再生継続。ミニバークリックでフル表示へ。
 
-function createPlayerUI(rootEl) {
+function createPlayerUI(rootEl, options = {}) {
+    const previousUi = rootEl.__dantalianPlayerUI;
+    if (previousUi && typeof previousUi.dispose === "function") previousUi.dispose();
     rootEl.classList.add("player-root", "closed");
     rootEl.innerHTML = `
     <div class="player-overlay">
@@ -117,6 +119,7 @@ function createPlayerUI(rootEl) {
                             <span class="material-icons" data-el="vol-icon">volume_up</span>
                         </button>
                         <input type="range" data-el="volume" class="player-volslider" min="0" max="100" value="100" aria-label="音量">
+                        <span class="player-volume-native-note" data-el="volume-native-note" hidden>端末の音量ボタンで調整</span>
                     </div>
                     <div class="player-tracklist-wrap">
                         <button class="player-tracklist-toggle" data-act="toggle-tracklist" aria-expanded="true">
@@ -173,7 +176,28 @@ function createPlayerUI(rootEl) {
     const ambientA = $('[data-ambient="a"]');
     const ambientB = $('[data-ambient="b"]');
 
-    const engine = new PlayerEngine();
+    const runtime = options && typeof options === "object" && options.runtime
+        ? options.runtime
+        : (typeof getAudioRuntime === "function" ? getAudioRuntime() : null);
+    const engine = runtime ? runtime.engine : null;
+    if (!engine) throw new Error("Player audio runtime is not available");
+    const runtimeProgress = runtime.progressManager || runtime.audiobookProgress || runtime.progress || null;
+    let disposed = false;
+    const uiListeners = [];
+    const engineListeners = [];
+    let queueErrorTimer = null;
+
+    function addUiListener(target, type, handler, listenerOptions) {
+        if (!target || typeof target.addEventListener !== "function") return;
+        target.addEventListener(type, handler, listenerOptions);
+        uiListeners.push({ target, type, handler, listenerOptions });
+    }
+
+    function subscribeEngine(event, handler) {
+        if (!engine || typeof engine.on !== "function") return;
+        engine.on(event, handler);
+        engineListeners.push({ event, handler });
+    }
 
     let albums = [];
     let currentCd = null;     // 現在再生中の曲が属するアルバム
@@ -188,13 +212,6 @@ function createPlayerUI(rootEl) {
     let technicalTrackId = null;
     let currentSourceFormat = null;
     let currentSourceSize = null;
-    const AUDIOBOOK_PROGRESS_KEY = "dantalian_audiobook_progress_v1";
-    const PLAYLIST_AUDIOBOOK_PROGRESS_KEY = "dantalian_playlist_audiobook_progress_v1";
-    const PLAYER_AUDIO_SETTINGS_KEY = "dantalian_player_audio_settings_v1";
-    let audiobookProgress = loadAudiobookProgress();
-    let playlistAudiobookProgress = loadProgress(PLAYLIST_AUDIOBOOK_PROGRESS_KEY);
-    let pendingAudiobookResume = null;
-    let lastProgressSaveAt = 0;
 
     // ---------- ユーティリティ ----------
     function formatTime(sec) {
@@ -208,30 +225,6 @@ function createPlayerUI(rootEl) {
     function firstPlayable(cd) { return playableTracks(cd)[0] || null; }
     function trackById(cd, id) { return (cd.tracks || []).find((t) => t.id === id) || null; }
     function isAudiobook(cd) { return !!cd && cd.media_type === "audiobook"; }
-    function loadPlayerAudioSettings() {
-        const defaults = { volume: 1, muted: false };
-        try {
-            if (typeof localStorage === "undefined") return defaults;
-            const value = JSON.parse(localStorage.getItem(PLAYER_AUDIO_SETTINGS_KEY) || "{}");
-            const volume = Number(value && value.volume);
-            return {
-                volume: Number.isFinite(volume) ? Math.min(Math.max(volume, 0), 1) : defaults.volume,
-                muted: !!(value && value.muted),
-            };
-        } catch {
-            return defaults;
-        }
-    }
-    function loadProgress(key) {
-        try {
-            if (typeof localStorage === "undefined") return {};
-            const value = JSON.parse(localStorage.getItem(key) || "{}");
-            return value && typeof value === "object" && !Array.isArray(value) ? value : {};
-        } catch {
-            return {};
-        }
-    }
-    function loadAudiobookProgress() { return loadProgress(AUDIOBOOK_PROGRESS_KEY); }
     function isAudiobookPlaylist(cd) {
         const playlistId = Number(cd && cd.playlist_id);
         const entries = cd && cd.playlistTrackEntries;
@@ -241,76 +234,33 @@ function createPlayerUI(rootEl) {
                 && entry.cd.media_type === "audiobook");
     }
     function isResumableAudiobook(cd) {
+        if (runtimeProgress && typeof runtimeProgress.isResumable === "function") {
+            return runtimeProgress.isResumable(cd);
+        }
         return isAudiobook(cd) || isAudiobookPlaylist(cd);
     }
-    function getAudiobookProgress(cd) {
-        if (isAudiobook(cd)) {
-            const saved = audiobookProgress[String(cd.id)];
-            if (!saved) return null;
-            const track = playableTracks(cd).find((item) => item.id === Number(saved.trackId));
-            const position = Number(saved.position);
-            if (!track || !Number.isFinite(position) || position < 0) return null;
-            return { track, position };
+    function callRuntimeProgress(method, ...args) {
+        if (!runtimeProgress || typeof runtimeProgress[method] !== "function") return undefined;
+        try {
+            return runtimeProgress[method](...args);
+        } catch {
+            return undefined;
         }
-        if (!isAudiobookPlaylist(cd)) return null;
-        const saved = playlistAudiobookProgress[String(cd.playlist_id)];
-        if (!saved) return null;
-        const track = playableTracks(cd).find((item) => item.id === Number(saved.trackId));
-        const entry = (cd.playlistTrackEntries || []).find((item) => item.track && item.track.id === track?.id);
-        const sourceCd = entry && entry.cd;
-        const position = Number(saved.position);
-        if (!track || !sourceCd || sourceCd.id !== Number(saved.sourceCdId)
-            || !Number.isFinite(position) || position < 0) return null;
-        return { track, position, sourceCd };
+    }
+    function getAudiobookProgress(cd) {
+        return callRuntimeProgress("getProgress", cd) || null;
     }
     function saveAudiobookProgress(force = false) {
-        const entry = engine.currentEntry();
-        const cd = entry && entry.album;
-        const audiobook = isAudiobook(cd);
-        const audiobookPlaylist = isAudiobookPlaylist(cd);
-        if (!audiobook && !audiobookPlaylist) return false;
-        const now = Date.now();
-        if (audiobook) {
-            audiobookProgress[String(cd.id)] = {
-                trackId: entry.track.id,
-                position: Math.max(0, engine.getPosition()),
-                updatedAt: now,
-            };
-        } else {
-            const playlistEntry = (cd.playlistTrackEntries || [])
-                .find((item) => item.track && item.track.id === entry.track.id);
-            const sourceCd = playlistEntry && playlistEntry.cd;
-            if (!sourceCd) return false;
-            playlistAudiobookProgress[String(cd.playlist_id)] = {
-                sourceCdId: sourceCd.id,
-                trackId: entry.track.id,
-                position: Math.max(0, engine.getPosition()),
-                updatedAt: now,
-            };
-        }
-
-        // 表示用の進捗は timeupdate ごとにメモリへ反映し、localStorage だけを
-        // 1秒間隔に制限する。これで「続きから再生」のラベルが遅れて見えない。
-        if (!force && now - lastProgressSaveAt < 1000) return true;
-        lastProgressSaveAt = now;
-        try {
-            if (typeof localStorage !== "undefined") {
-                const key = audiobook ? AUDIOBOOK_PROGRESS_KEY : PLAYLIST_AUDIOBOOK_PROGRESS_KEY;
-                const value = audiobook ? audiobookProgress : playlistAudiobookProgress;
-                localStorage.setItem(key, JSON.stringify(value));
-            }
-        } catch {}
-        return true;
+        return callRuntimeProgress("save", force) === true;
+    }
+    function scheduleAudiobookResume(cdId, trackId, position) {
+        return callRuntimeProgress("scheduleResume", cdId, trackId, position) === true;
+    }
+    function clearAudiobookResume() {
+        callRuntimeProgress("clearPendingResume");
     }
     function applyPendingAudiobookResume() {
-        const pending = pendingAudiobookResume;
-        const entry = engine.currentEntry();
-        if (!pending || !entry || !entry.album || entry.album.id !== pending.cdId || entry.track.id !== pending.trackId) return false;
-        if (engine.getDuration() <= 0) return false;
-        pendingAudiobookResume = null;
-        engine.setPosition(pending.position);
-        saveAudiobookProgress(true);
-        return true;
+        return callRuntimeProgress("applyPendingResume") === true;
     }
     function parseDur(str) {
         if (!str) return 0;
@@ -667,18 +617,6 @@ function createPlayerUI(rootEl) {
         el["mini-fill"].style.width = (frac * 100).toFixed(3) + "%";
     }
 
-    function updateMediaSession() {
-        if (!("mediaSession" in navigator) || !currentCd) return;
-        const t = engine.current();
-        try {
-            navigator.mediaSession.metadata = new MediaMetadata({
-                title: t ? t.title : currentCd.title,
-                artist: getCdArtistName(currentCd),
-                album: currentCd.title,
-                artwork: coverUrl(currentCd) ? [{ src: coverUrl(currentCd), sizes: "512x512", type: "image/jpeg" }] : [],
-            });
-        } catch {}
-    }
 
     // ---------- 表示切替 ----------
     function setVisibility(v) {
@@ -712,15 +650,13 @@ function createPlayerUI(rootEl) {
         viewCd = cd;
         viewTrackId = t.id;
         viewMode = "live";
-        pendingAudiobookResume = isResumableAudiobook(cd) && resumePosition > 0
-            ? { cdId: cd.id, trackId: t.id, position: resumePosition }
-            : null;
+        const shouldResume = isResumableAudiobook(cd) && resumePosition > 0;
+        if (shouldResume) scheduleAudiobookResume(cd.id, t.id, resumePosition);
+        else clearAudiobookResume();
         const entries = playableTracks(cd).map((track) => ({ track, album: cd }));
         const startIndex = entries.findIndex((entry) => entry.track.id === t.id);
         engine.loadQueue(entries, startIndex >= 0 ? startIndex : 0);
-        if (!pendingAudiobookResume) saveAudiobookProgress(true);
         engine.play();
-        applyPendingAudiobookResume();
         renderView();
         renderMini();
         renderQueue();
@@ -787,23 +723,6 @@ function createPlayerUI(rootEl) {
 
         try {
             await removePlaylistTracksById(playlistId, ids);
-            const removed = new Set(ids);
-            const queueIndexes = engine.queue
-                .map((entry, index) => ({ entry, index }))
-                .filter(({ entry }) => entry.album?.playlist_id === playlistId && removed.has(entry.track.id))
-                .map(({ index }) => index)
-                .sort((a, b) => b - a);
-            for (const index of queueIndexes) engine.removeQueueIndex(index);
-
-            viewCd.tracks = (viewCd.tracks || []).filter((track) => !removed.has(track.id));
-            viewCd.playlistTrackEntries = (viewCd.playlistTrackEntries || [])
-                .filter((entry) => !removed.has(entry.track.id));
-            if (viewCd.tracks.length === 0) {
-                api.close();
-                return;
-            }
-            renderView();
-            renderQueue();
         } catch (err) {
             window.alert(err.message || "プレイリストからの削除に失敗しました");
         }
@@ -832,12 +751,7 @@ function createPlayerUI(rootEl) {
         if (!confirmed) return;
         try {
             await deletePlaylistById(playlistId);
-            engine.clearQueue();
-            viewCd = null;
-            currentCd = null;
-            viewTrackId = null;
-            viewMode = "idle";
-            api.close();
+            removePlaylistInPlayer(playlistId);
         } catch (err) {
             window.alert(err.message || "プレイリストの削除に失敗しました");
         }
@@ -854,9 +768,9 @@ function createPlayerUI(rootEl) {
         }
         const first = playable[index];
         saveAudiobookProgress(true);
-        pendingAudiobookResume = isResumableAudiobook(first.album) && resume && resume.position > 0
-            ? { cdId: first.album.id, trackId: first.track.id, position: resume.position }
-            : null;
+        const shouldResume = isResumableAudiobook(first.album) && resume && resume.position > 0;
+        if (shouldResume) scheduleAudiobookResume(first.album.id, first.track.id, resume.position);
+        else clearAudiobookResume();
         currentCd = first.album;
         viewCd = first.album;
         viewTrackId = first.track.id;
@@ -922,13 +836,15 @@ function createPlayerUI(rootEl) {
         engine.seek((e.clientX - rect.left) / rect.width);
     }
     let dragging = false;
-    el["progress-bar"].addEventListener("pointerdown", (e) => {
+    addUiListener(el["progress-bar"], "pointerdown", (e) => {
         if (viewMode !== "live") return;
-        dragging = true; el["progress-bar"].setPointerCapture(e.pointerId); seekFromEvent(e);
+        dragging = true;
+        el["progress-bar"].setPointerCapture(e.pointerId);
+        seekFromEvent(e);
     });
-    el["progress-bar"].addEventListener("pointermove", (e) => { if (dragging) seekFromEvent(e); });
-    el["progress-bar"].addEventListener("pointerup", () => { dragging = false; });
-    el["progress-bar"].addEventListener("keydown", (e) => {
+    addUiListener(el["progress-bar"], "pointermove", (e) => { if (dragging) seekFromEvent(e); });
+    addUiListener(el["progress-bar"], "pointerup", () => { dragging = false; });
+    addUiListener(el["progress-bar"], "keydown", (e) => {
         if (viewMode !== "live") return;
         const dur = engine.getDuration();
         if (!dur) return;
@@ -937,98 +853,72 @@ function createPlayerUI(rootEl) {
     });
 
     // ---------- 音量 ----------
+    function runtimeVolume() {
+        const value = runtime && typeof runtime.volume === "number" ? runtime.volume : engine.volume;
+        const number = Number(value);
+        return Number.isFinite(number) ? Math.min(Math.max(number, 0), 1) : 1;
+    }
+    function runtimeMuted() {
+        if (runtime && typeof runtime.muted === "boolean") return runtime.muted;
+        return Boolean(engine.muted);
+    }
     function updateVolumeIcon() {
-        const muted = engine.muted || engine.volume === 0;
-        el["vol-icon"].textContent = muted ? "volume_off" : (engine.volume < 0.5 ? "volume_down" : "volume_up");
+        const volume = runtimeVolume();
+        const muted = runtimeMuted() || volume === 0;
+        el["vol-icon"].textContent = muted ? "volume_off" : (volume < 0.5 ? "volume_down" : "volume_up");
     }
-    function savePlayerAudioSettings() {
-        try {
-            if (typeof localStorage !== "undefined") {
-                localStorage.setItem(PLAYER_AUDIO_SETTINGS_KEY, JSON.stringify({
-                    volume: engine.volume,
-                    muted: engine.muted,
-                }));
-            }
-        } catch {}
-    }
-    const savedAudioSettings = loadPlayerAudioSettings();
-    engine.setVolume(savedAudioSettings.volume);
-    if (savedAudioSettings.muted !== engine.muted) engine.toggleMute();
-    el.volume.value = String(Math.round(savedAudioSettings.volume * 100));
+    el.volume.value = String(Math.round(runtimeVolume() * 100));
     updateVolumeIcon();
-    el.volume.addEventListener("input", () => {
-        engine.setVolume(Number(el.volume.value) / 100);
-        savePlayerAudioSettings();
+    addUiListener(el.volume, "input", () => {
+        const volume = Number(el.volume.value) / 100;
+        if (runtime && typeof runtime.setVolume === "function") runtime.setVolume(volume);
+        else if (typeof engine.setVolume === "function") engine.setVolume(volume);
         updateVolumeIcon();
     });
 
-    // ---------- エンジンイベント ----------
-    engine.on("trackchange", (t) => {
-        const entry = engine.currentEntry();
-        if (entry && entry.album) currentCd = entry.album;
-        currentSourceFormat = null;
-        currentSourceSize = null;
-        const pending = pendingAudiobookResume;
-        const isPendingResume = pending && entry && entry.album
-            && pending.cdId === entry.album.id && pending.trackId === entry.track.id;
-        if (!isPendingResume) saveAudiobookProgress(true);
-        renderMini();
-        renderQueue();
-        updateMediaSession();
-        if (fullVisible && viewMode === "live") {
-            viewCd = currentCd;
-            viewTrackId = t.id;
-            renderView();
-        } else if (fullVisible) {
-            viewMode = computeViewMode();
-            if (viewMode === "live") viewTrackId = t.id;
-            renderView();
-        }
-    });
-    engine.on("queuechange", () => renderQueue());
-    engine.on("empty", () => {
-        currentCd = null;
-        if (fullVisible && viewCd) {
-            viewMode = "idle";
-            renderView();
-        }
-        renderMini();
-        renderQueue();
-    });
-    engine.on("time", (pos) => {
-        saveAudiobookProgress();
-        setMiniProgress(pos);
-        renderResumeButton();
-        if (fullVisible && viewMode === "live") setViewProgress(pos);
-    });
-    engine.on("duration", (dur) => {
-        const restored = applyPendingAudiobookResume();
-        if (fullVisible && viewMode === "live") {
-            el["time-total"].textContent = formatTime(dur);
-            if (restored) setViewProgress(engine.getPosition());
-        }
-    });
-    engine.on("sourcechange", (source) => {
-        const entry = engine.currentEntry();
-        if (!source || !entry || source.track?.id !== entry.track.id) return;
-        currentSourceFormat = source.format === "original" ? null : source.format;
-        currentSourceSize = source.sizeBytes;
-        paintTrackTechnicalInfo(entry.track, metadataCache.get(entry.track.id));
-    });
-    engine.on("shuffle", (enabled) => {
+    // Native Media Mode では要素音量を変更できない端末の音量キーに任せる。
+    // スライダーだけを無効化し、ミュートボタンは従来どおり操作できる状態に保つ。
+    function updateVolumeOutputMode() {
+        const nativeVolume = !engine.supportsElementVolume && engine.effectiveOutputMode === "native";
+        el.volume.hidden = nativeVolume;
+        el.volume.disabled = nativeVolume;
+        el["volume-native-note"].hidden = !nativeVolume;
+        const muteButton = rootEl.querySelector('[data-act="mute"]');
+        if (muteButton) muteButton.disabled = false;
+    }
+    updateVolumeOutputMode();
+
+    function statusLabelForCurrentState() {
+        if (viewCd && viewMode !== "live") return "PREVIEW";
+        return engine.isPlaying ? "NOW PLAYING" : "PAUSED";
+    }
+    function restoreStatusLabel() {
+        el["status-label"].textContent = statusLabelForCurrentState();
+    }
+    function showQueueErrorStatus(detail) {
+        const detailMessage = typeof detail === "string" ? detail : (detail && detail.message);
+        el["status-label"].textContent = detailMessage
+            ? String(detailMessage)
+            : "音声を再生できませんでした";
+        clearTimeout(queueErrorTimer);
+        queueErrorTimer = setTimeout(() => {
+            queueErrorTimer = null;
+            if (!disposed) restoreStatusLabel();
+        }, 3000);
+    }
+
+    function renderShuffleState(enabled) {
         el["shuffle-button"].classList.toggle("is-active", enabled);
         el["shuffle-button"].setAttribute("aria-pressed", String(enabled));
-    });
-    engine.on("repeat", (mode) => {
+    }
+    function renderRepeatState(mode) {
         const labels = { queue: "キュー", track: "1曲", off: "オフ" };
         el["repeat-button"].classList.toggle("is-active", mode !== "off");
         el["repeat-button"].setAttribute("aria-pressed", String(mode !== "off"));
         el["repeat-label"].textContent = labels[mode] || "オフ";
         el["repeat-icon"].textContent = mode === "track" ? "repeat_one" : "repeat";
-    });
-    engine.on("playstate", (playing) => {
-        if (playing) applyPendingAudiobookResume();
-        else saveAudiobookProgress(true);
+    }
+    function paintPlayState(playing) {
         el["mini-play-icon"].textContent = playing ? "pause" : "play_arrow";
         rootEl.classList.toggle("is-playing", playing);
         el["queue-list"].classList.toggle("is-playing", playing);
@@ -1039,18 +929,62 @@ function createPlayerUI(rootEl) {
             el["status-label"].textContent = playing ? "NOW PLAYING" : "PAUSED";
             el.tracklist.classList.toggle("is-playing", playing);
         }
-    });
-    engine.on("ended", () => {
-        saveAudiobookProgress(true);
-        engine.advanceAfterEnded();
-        saveAudiobookProgress(true);
-    });
-    engine.on("error", () => {
-        saveAudiobookProgress(true);
-        setTimeout(() => engine.next(), 300);
-    });
+    }
 
-    el.tracklist.addEventListener("click", (e) => {
+    // ---------- エンジンイベント ----------
+    subscribeEngine("trackchange", (t) => {
+        const entry = engine.currentEntry();
+        if (entry && entry.album) currentCd = entry.album;
+        currentSourceFormat = null;
+        currentSourceSize = null;
+        renderMini();
+        renderQueue();
+        if (fullVisible && viewMode === "live") {
+            viewCd = currentCd;
+            if (t) viewTrackId = t.id;
+            renderView();
+        } else if (fullVisible) {
+            viewMode = computeViewMode();
+            if (viewMode === "live" && t) viewTrackId = t.id;
+            renderView();
+        }
+    });
+    subscribeEngine("queuechange", () => renderQueue());
+    subscribeEngine("empty", () => {
+        currentCd = null;
+        if (fullVisible && viewCd) {
+            viewMode = "idle";
+            renderView();
+        }
+        renderMini();
+        renderQueue();
+    });
+    subscribeEngine("time", (pos) => {
+        setMiniProgress(pos);
+        renderResumeButton();
+        if (fullVisible && viewMode === "live") setViewProgress(pos);
+    });
+    subscribeEngine("duration", (dur) => {
+        if (fullVisible && viewMode === "live") {
+            el["time-total"].textContent = formatTime(dur);
+        }
+    });
+    subscribeEngine("sourcechange", (source) => {
+        const entry = engine.currentEntry();
+        if (!source || !entry || source.track?.id !== entry.track.id) return;
+        currentSourceFormat = source.format === "original" ? null : source.format;
+        currentSourceSize = source.sizeBytes;
+        paintTrackTechnicalInfo(entry.track, metadataCache.get(entry.track.id));
+    });
+    subscribeEngine("shuffle", (enabled) => renderShuffleState(enabled));
+    subscribeEngine("repeat", (mode) => renderRepeatState(mode));
+    subscribeEngine("playstate", (playing) => {
+        paintPlayState(playing);
+    });
+    subscribeEngine("queueerror", (detail) => showQueueErrorStatus(detail));
+    subscribeEngine("outputmodechange", () => updateVolumeOutputMode());
+
+    addUiListener(el.tracklist, "click", (e) => {
         if (e.target.closest("[data-act]")) return;
         const li = e.target.closest(".player-track");
         if (!li || li.classList.contains("player-track--disabled")) return;
@@ -1062,7 +996,7 @@ function createPlayerUI(rootEl) {
         else startViewFromTrack(id);
     });
 
-    el["queue-list"].addEventListener("click", (e) => {
+    addUiListener(el["queue-list"], "click", (e) => {
         if (e.target.closest("[data-act]")) return;
         const item = e.target.closest(".player-queue-track");
         if (!item) return;
@@ -1079,7 +1013,7 @@ function createPlayerUI(rootEl) {
         }
     });
 
-    rootEl.addEventListener("click", (e) => {
+    addUiListener(rootEl, "click", (e) => {
         const btn = e.target.closest("[data-act]");
         if (!btn) return;
         const act = btn.dataset.act;
@@ -1133,7 +1067,11 @@ function createPlayerUI(rootEl) {
         }
         else if (act === "next-album") navAlbum(1);
         else if (act === "prev-album") navAlbum(-1);
-        else if (act === "mute") { engine.toggleMute(); savePlayerAudioSettings(); updateVolumeIcon(); }
+        else if (act === "mute") {
+            if (runtime && typeof runtime.toggleMute === "function") runtime.toggleMute();
+            else if (typeof engine.toggleMute === "function") engine.toggleMute();
+            updateVolumeIcon();
+        }
         else if (act === "toggle-tracklist") {
             const wrap = btn.closest(".player-tracklist-wrap");
             const collapsed = wrap.classList.toggle("collapsed");
@@ -1141,20 +1079,163 @@ function createPlayerUI(rootEl) {
         }
     });
 
-    if ("mediaSession" in navigator) {
-        navigator.mediaSession.setActionHandler("play", () => engine.play());
-        navigator.mediaSession.setActionHandler("pause", () => engine.pause());
-        navigator.mediaSession.setActionHandler("nexttrack", () => { saveAudiobookProgress(true); engine.next(); });
-        navigator.mediaSession.setActionHandler("previoustrack", () => { saveAudiobookProgress(true); engine.prev(); });
+
+    // ---------- プレイリスト反映 ----------
+    function playlistAlbumFrom(playlist) {
+        const playlistId = Number(playlist && playlist.id);
+        if (!Number.isFinite(playlistId) || playlistId <= 0) return null;
+        const entries = (playlist.tracks || [])
+            .filter((entry) => entry && entry.track && entry.track.file_hash && entry.cd);
+        const firstCd = entries.length > 0 ? entries[0].cd : null;
+        return {
+            ...(firstCd || {}),
+            id: -Math.abs(playlistId),
+            title: playlist.name || "プレイリスト",
+            artist: "プレイリスト",
+            cover_url: playlist.cover_url || (firstCd && firstCd.cover_url) || null,
+            media_type: "playlist",
+            playlist_id: playlistId,
+            playlistTrackEntries: entries,
+            tracks: entries.map((entry) => entry.track),
+        };
     }
 
-    window.addEventListener("pagehide", () => saveAudiobookProgress(true));
-    document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "hidden") saveAudiobookProgress(true);
-    });
+    function isPlaylistAlbum(cd, playlistId) {
+        const numericId = Number(playlistId);
+        return Number.isFinite(numericId) && Number(cd && cd.playlist_id) === numericId;
+    }
+
+    function refreshPlaylistInPlayer(playlist) {
+        const updatedAlbum = playlistAlbumFrom(playlist);
+        if (!updatedAlbum) return false;
+        const playlistId = updatedAlbum.playlist_id;
+        const entriesByTrackId = new Map(
+            updatedAlbum.playlistTrackEntries.map((entry) => [entry.track.id, entry])
+        );
+        const removeIndexes = [];
+        engine.queue.forEach((entry, index) => {
+            if (!entry || !isPlaylistAlbum(entry.album, playlistId)) return;
+            const replacement = entriesByTrackId.get(entry.track && entry.track.id);
+            if (!replacement) {
+                removeIndexes.push(index);
+                return;
+            }
+            entry.track = replacement.track;
+            entry.album = updatedAlbum;
+            entry.sourceAlbum = replacement.cd;
+        });
+        removeIndexes
+            .sort((a, b) => b - a)
+            .forEach((index) => engine.removeQueueIndex(index));
+
+        albums = albums.map((cd) => isPlaylistAlbum(cd, playlistId) ? updatedAlbum : cd);
+        const activeEntry = engine.currentEntry();
+        if (activeEntry && activeEntry.album) currentCd = activeEntry.album;
+
+        if (isPlaylistAlbum(viewCd, playlistId)) {
+            if (updatedAlbum.tracks.length === 0) {
+                viewCd = null;
+                viewTrackId = null;
+                viewMode = "idle";
+                setQueueVisibility(false);
+                setVisibility(engine.current() ? "mini" : "closed");
+            } else {
+                const selectedTrackId = viewTrackId;
+                viewCd = updatedAlbum;
+                viewTrackId = updatedAlbum.tracks.some((track) => track.id === selectedTrackId)
+                    ? selectedTrackId
+                    : (firstPlayable(updatedAlbum) || {}).id || null;
+                viewMode = computeViewMode();
+                if (fullVisible) renderView();
+            }
+        }
+        renderMini();
+        renderQueue();
+        return true;
+    }
+
+    function removePlaylistInPlayer(playlistId) {
+        const numericId = Number(playlistId);
+        if (!Number.isFinite(numericId)) return false;
+        const removeIndexes = [];
+        engine.queue.forEach((entry, index) => {
+            if (entry && isPlaylistAlbum(entry.album, numericId)) removeIndexes.push(index);
+        });
+        removeIndexes
+            .sort((a, b) => b - a)
+            .forEach((index) => engine.removeQueueIndex(index));
+        albums = albums.filter((cd) => !isPlaylistAlbum(cd, numericId));
+
+        const activeEntry = engine.currentEntry();
+        if (activeEntry && activeEntry.album) currentCd = activeEntry.album;
+        else if (isPlaylistAlbum(currentCd, numericId)) currentCd = null;
+
+        if (isPlaylistAlbum(viewCd, numericId)) {
+            viewCd = null;
+            viewTrackId = null;
+            viewMode = "idle";
+            setQueueVisibility(false);
+            setVisibility(engine.current() ? "mini" : "closed");
+        }
+        renderMini();
+        renderQueue();
+        return true;
+    }
+
+    // ---------- 初期状態の同期 / 破棄 ----------
+    function syncInitialState() {
+        updateVolumeOutputMode();
+        renderShuffleState(Boolean(engine.shuffle));
+        renderRepeatState(engine.repeatMode || "off");
+        paintPlayState(Boolean(engine.isPlaying));
+        const entry = typeof engine.currentEntry === "function" ? engine.currentEntry() : null;
+        if (entry && entry.track) {
+            if (entry.album) {
+                currentCd = entry.album;
+                viewCd = entry.album;
+                viewTrackId = entry.track.id;
+                viewMode = "live";
+                renderView();
+            }
+            renderMini();
+            renderQueue();
+            const position = typeof engine.getPosition === "function" ? engine.getPosition() : 0;
+            setMiniProgress(position);
+            if (viewMode === "live") setViewProgress(position);
+            if (!fullVisible) setVisibility("mini");
+            return;
+        }
+        renderMini();
+        renderQueue();
+    }
+
+    function unsubscribeEngine(event, handler) {
+        if (engine && typeof engine.off === "function") {
+            engine.off(event, handler);
+            return;
+        }
+        const listeners = engine && engine.listeners;
+        if (listeners && Array.isArray(listeners[event])) {
+            listeners[event] = listeners[event].filter((fn) => fn !== handler);
+        }
+    }
+
+    function disposePlayerUI() {
+        if (disposed) return;
+        disposed = true;
+        if (queueErrorTimer) {
+            clearTimeout(queueErrorTimer);
+            queueErrorTimer = null;
+        }
+        uiListeners.splice(0).forEach(({ target, type, handler, listenerOptions }) => {
+            target.removeEventListener(type, handler, listenerOptions);
+        });
+        engineListeners.splice(0).forEach(({ event, handler }) => unsubscribeEngine(event, handler));
+    }
 
     const api = {
         engine,
+        runtime,
         setAlbums(list) { albums = list || []; },
         openQueue(entries, startIndex) {
             if (!startExternalQueue(entries, startIndex)) return;
@@ -1164,17 +1245,28 @@ function createPlayerUI(rootEl) {
             if (!browseExternalQueue(entries, startIndex)) return;
             api.show();
         },
-        // autoplay=false: 閲覧のみ (自動再生しない)。true: 即再生。
-        openAlbum(cdId, autoplay) {
-            const cd = albums.find((c) => c.id === cdId);
-            if (!cd) return;
+        openCd(cd, autoplay) {
+            if (!cd) return false;
             if (autoplay) {
-                if (!firstPlayable(cd)) return;
+                if (!firstPlayable(cd)) return false;
                 startAlbumFromTrack(cd, null, { preferSaved: isResumableAudiobook(cd) });
             } else {
                 browseAlbum(cd);
             }
             api.show();
+            return true;
+        },
+        refreshPlaylist(playlist) {
+            return refreshPlaylistInPlayer(playlist);
+        },
+        removePlaylist(playlistId) {
+            return removePlaylistInPlayer(playlistId);
+        },
+        // autoplay=false: 閲覧のみ (自動再生しない)。true: 即再生。
+        openAlbum(cdId, autoplay) {
+            const cd = albums.find((c) => c.id === cdId);
+            if (!cd) return;
+            api.openCd(cd, autoplay);
         },
         show() {
             if (!viewCd) return;
@@ -1205,7 +1297,15 @@ function createPlayerUI(rootEl) {
             setVisibility("closed");
             renderMini();
         },
+        // UI の購読だけを外す。永続 runtime (engine / media session / progress) は破棄しない。
+        dispose() {
+            disposePlayerUI();
+            if (rootEl.__dantalianPlayerUI === api) delete rootEl.__dantalianPlayerUI;
+        },
     };
 
+    rootEl.__dantalianPlayerUI = api;
+
+    syncInitialState();
     return api;
 }

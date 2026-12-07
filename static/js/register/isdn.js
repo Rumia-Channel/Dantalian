@@ -1,3 +1,4 @@
+window.initRegisterIsdn = function initRegisterIsdn(signal) {
 // --- ISDN single registration ---
 const isdnForm = document.getElementById("isdn-form");
 const isdnInput = document.getElementById("isdn-input");
@@ -227,3 +228,6 @@ async function startIsdnQueue() {
     isdnBulkStartBtn.disabled = !hasPending;
     isdnBulkStartBtn.textContent = hasPending ? "再開" : "開始";
 }
+
+};
+if (!window.DANTALIAN_SPA) window.initRegisterIsdn();

@@ -49,13 +49,15 @@ function setNarouCatalogueStatus(status, message, link) {
     status.hidden = !message;
 }
 
-setInterval(() => {
-    if (document.visibilityState === "visible") void refreshNarouCatalogue();
-}, 5 * 60 * 1000);
+if (!window.DANTALIAN_SPA) {
+    setInterval(() => {
+        if (document.visibilityState === "visible") void refreshNarouCatalogue();
+    }, 5 * 60 * 1000);
 
-document.addEventListener("visibilitychange", () => {
-    // タブ back 回来た直後は取り直さない（5 分ごとの更新に任せる）。
-    if (document.visibilityState !== "visible") return;
-    if (Date.now() - narouCatalogueLoadedAt < NAROU_CATALOGUE_MIN_INTERVAL_MS) return;
-    void refreshNarouCatalogue();
-});
+    document.addEventListener("visibilitychange", () => {
+        // タブ back 回来た直後は取り直さない（5 分ごとの更新に任せる）。
+        if (document.visibilityState !== "visible") return;
+        if (Date.now() - narouCatalogueLoadedAt < NAROU_CATALOGUE_MIN_INTERVAL_MS) return;
+        void refreshNarouCatalogue();
+    });
+}

@@ -419,6 +419,12 @@ body.player-mini-active #app {
     box-shadow: none;
 }
 
+.player-volume-native-note {
+    font-size: 0.78rem;
+    color: var(--color-text-muted, rgba(255, 255, 255, 0.68));
+    white-space: nowrap;
+}
+
 .player-volslider::-webkit-slider-runnable-track {
     -webkit-appearance: none;
     appearance: none;

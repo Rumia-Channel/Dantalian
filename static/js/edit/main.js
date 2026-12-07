@@ -1,19 +1,27 @@
-const editContent = document.getElementById("edit-content");
-
-const params = new URLSearchParams(window.location.search);
-const bookId = params.get("book");
-const cdId = params.get("cd");
-
+let editContent = null;
 let allAuthors = [];
 var allBorrowers = [];
 let editAuthorSelect = null;
 let editCdSeriesSelect = null;
 let editCdAuthorSelect = null;
+let editMountToken = 0;
 
-(async () => {
+window.mountEditPage = async function mountEditPage(options = {}) {
+    const token = ++editMountToken;
+    editContent = document.getElementById("edit-content");
+    if (!editContent) return { dispose() {} };
+
+    const signal = options.signal || null;
+    const search = options.search != null ? options.search : window.location.search;
+    const editParams = new URLSearchParams(search);
+    const bookId = editParams.get("book");
+    const cdId = editParams.get("cd");
+
+    bindEditCoverUpload(editContent, signal);
+
     if (!cdId && !bookId) {
         renderBookSelect();
-        return;
+        return { dispose() { editContent = null; } };
     }
     const loads = [
         loadSeries(),
@@ -30,15 +38,29 @@ let editCdAuthorSelect = null;
             }));
     }
     await Promise.all(loads);
+    if (token !== editMountToken || (signal && signal.aborted) || !document.getElementById("edit-content")) {
+        return { dispose() {} };
+    }
+    editContent = document.getElementById("edit-content");
 
     if (cdId) {
-        renderCdEdit(parseInt(cdId, 10));
+        await renderCdEdit(parseInt(cdId, 10));
     } else if (bookId) {
-        renderBookEdit(parseInt(bookId, 10));
+        await renderBookEdit(parseInt(bookId, 10));
     } else {
         renderBookSelect();
     }
-})();
+    return {
+        dispose() {
+            if (token === editMountToken) editMountToken += 1;
+            editContent = null;
+        },
+    };
+};
+
+if (!window.DANTALIAN_SPA) {
+    void window.mountEditPage();
+}
 
 function renderBookSelect() {
     editContent.innerHTML = `
@@ -475,6 +497,13 @@ async function removeAuthorFromBook(bookId, authorId) {
     } catch {}
 }
 
+function finishEditSave(form) {
+    if (!form.isConnected) return;
+    const router = window.DantalianApp.router;
+    router.markDirty(false);
+    void router.navigate("/");
+}
+
 async function saveBook(e, bookId) {
     e.preventDefault();
 
@@ -503,7 +532,7 @@ async function saveBook(e, bookId) {
             body: JSON.stringify(body),
         });
         if (res.ok) {
-            window.location.href = "/";
+            finishEditSave(e.target);
         } else {
             const data = await res.json().catch(() => ({}));
             alert(`書籍情報の保存に失敗しました（HTTP ${res.status}）: ${data.error || "不明なエラー"}`);
@@ -575,48 +604,50 @@ async function describeUploadError(res, label) {
     return `${label}のアップロードに失敗しました (${res.status})${detail}`;
 }
 
-document.getElementById("edit-content").addEventListener("change", async (e) => {
-    if (e.target.id !== "edit-cover-input") return;
-    const file = e.target.files[0];
-    if (!file) return;
+function bindEditCoverUpload(target, signal) {
+    if (!target) return;
+    target.addEventListener("change", async (e) => {
+        if (e.target.id !== "edit-cover-input") return;
+        const file = e.target.files[0];
+        if (!file) return;
 
-    const coverDisplay = document.getElementById("edit-cover-display");
-    if (coverDisplay) coverDisplay.style.opacity = "0.5";
+        const coverDisplay = document.getElementById("edit-cover-display");
+        if (coverDisplay) coverDisplay.style.opacity = "0.5";
 
-    const params = new URLSearchParams(window.location.search);
-    const bid = parseInt(params.get("book"), 10);
-    const cid = parseInt(params.get("cd"), 10);
+        const currentParams = new URLSearchParams(window.location.search);
+        const bid = parseInt(currentParams.get("book"), 10);
+        const cid = parseInt(currentParams.get("cd"), 10);
 
-
-    if (cid) {
-        try {
-            const res = await uploadFileWithChunks(`/api/cds/${cid}/cover`, "cover", file);
-            if (!res.ok) {
-                console.error("CD cover upload failed:", res.status);
-                alert(await describeUploadError(res, "カバー画像"));
+        if (cid) {
+            try {
+                const res = await uploadFileWithChunks(`/api/cds/${cid}/cover`, "cover", file);
+                if (!res.ok) {
+                    console.error("CD cover upload failed:", res.status);
+                    alert(await describeUploadError(res, "カバー画像"));
+                }
+                await loadCd(cid);
+                if (document.getElementById("edit-content")) renderCdEdit(cid);
+            } catch (err) {
+                console.error("CD cover upload error:", err);
+                alert("カバー画像のアップロード中に通信エラーが発生しました");
+                if (coverDisplay) coverDisplay.style.opacity = "1";
             }
-            await loadCd(cid);
-            renderCdEdit(cid);
-        } catch (err) {
-            console.error("CD cover upload error:", err);
-            alert("カバー画像のアップロード中に通信エラーが発生しました");
-            if (coverDisplay) coverDisplay.style.opacity = "1";
-        }
-    } else if (bid) {
-        try {
-            const res = await uploadFileWithChunks(`/api/books/${bid}/cover`, "cover", file);
-            if (!res.ok) {
-                console.error("Book cover upload failed:", res.status);
-                alert(await describeUploadError(res, "カバー画像"));
+        } else if (bid) {
+            try {
+                const res = await uploadFileWithChunks(`/api/books/${bid}/cover`, "cover", file);
+                if (!res.ok) {
+                    console.error("Book cover upload failed:", res.status);
+                    alert(await describeUploadError(res, "カバー画像"));
+                }
+                if (document.getElementById("edit-content")) renderBookEdit(bid);
+            } catch (err) {
+                console.error("Book cover upload error:", err);
+                alert("カバー画像のアップロード中に通信エラーが発生しました");
+                if (coverDisplay) coverDisplay.style.opacity = "1";
             }
-            renderBookEdit(bid);
-        } catch (err) {
-            console.error("Book cover upload error:", err);
-            alert("カバー画像のアップロード中に通信エラーが発生しました");
-            if (coverDisplay) coverDisplay.style.opacity = "1";
         }
-    }
-});
+    }, signal ? { signal } : undefined);
+}
 
 async function deleteCover(bookId) {
     const ok = await showConfirm({ message: "表紙画像を削除しますか？", okLabel: "削除" });
@@ -938,7 +969,7 @@ async function saveCd(e, cdId) {
             body: JSON.stringify(body),
         });
         if (res.ok) {
-            window.location.href = "/";
+            finishEditSave(e.target);
         } else {
             const error = await res.json().catch(() => ({}));
             alert(`CD情報の保存に失敗しました (HTTP ${res.status}): ${error.error || ""}`);

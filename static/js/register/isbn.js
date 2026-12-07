@@ -1,3 +1,4 @@
+window.initRegisterIsbn = function initRegisterIsbn(signal) {
 // --- ISBN single registration ---
 const registerForm = document.getElementById("register-form");
 const isbnInput = document.getElementById("isbn-input");
@@ -227,3 +228,6 @@ async function startQueue() {
     bulkStartBtn.disabled = !hasPending;
     bulkStartBtn.textContent = hasPending ? "再開" : "開始";
 }
+
+};
+if (!window.DANTALIAN_SPA) window.initRegisterIsbn();

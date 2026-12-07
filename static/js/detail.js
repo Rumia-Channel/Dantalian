@@ -1,5 +1,13 @@
 let detailRevision = 0;
 
+function getDetailOverlay() {
+    return document.getElementById("detail-overlay");
+}
+
+function getDetailContent() {
+    return document.getElementById("detail-content");
+}
+
 // href 用 URL サニタイザ: http/https/相対パスのみ許可し javascript: 等を遮断
 function safeUrl(url) {
     const s = String(url == null ? "" : url).trim();
@@ -68,12 +76,15 @@ function showGrandSeriesModal(gsId) {
         </div>`;
     }
 
-    detailContent.innerHTML = `
+    const contentEl = getDetailContent();
+    const overlayEl = getDetailOverlay();
+    if (!contentEl || !overlayEl) return;
+    contentEl.innerHTML = `
         <div class="detail-title" style="margin-bottom:1rem;">${escapeHtml(gs.name)}</div>
         ${contentHtml || '<p class="text-dim">アイテムがありません</p>'}
     `;
 
-    detailOverlay.classList.remove("hidden");
+    overlayEl.classList.remove("hidden");
 }
 
 function showSeriesModal(seriesId) {
@@ -94,12 +105,15 @@ function showSeriesModal(seriesId) {
         </div>`
     ).join("");
 
-    detailContent.innerHTML = `
+    const contentEl = getDetailContent();
+    const overlayEl = getDetailOverlay();
+    if (!contentEl || !overlayEl) return;
+    contentEl.innerHTML = `
         <div class="detail-title" style="margin-bottom:1rem;">${escapeHtml(series.name)}</div>
         <div class="series-modal-grid">${volumesHtml}</div>
     `;
 
-    detailOverlay.classList.remove("hidden");
+    overlayEl.classList.remove("hidden");
 }
 
 async function showDetail(id) {
@@ -168,7 +182,7 @@ function renderDetail(book, copies, currentSeries, currentGrandSeries, tracks) {
     }
 
     const authorLinks = book.authors && book.authors.length > 0
-        ? book.authors.map((a) => `<span class="detail-author-link" onclick="location.href='/authors/?edit=${a.id}'">${escapeHtml(a.name)}</span>`).join(", ")
+        ? book.authors.map((a) => `<a class="detail-author-link" href="/authors/?edit=${encodeURIComponent(a.id)}">${escapeHtml(a.name)}</a>`).join(", ")
         : "";
 
     let copiesHtml = "";
@@ -232,7 +246,10 @@ function renderDetail(book, copies, currentSeries, currentGrandSeries, tracks) {
         }
     }
 
-    detailContent.innerHTML = `
+    const contentEl = getDetailContent();
+    const overlayEl = getDetailOverlay();
+    if (!contentEl || !overlayEl) return;
+    contentEl.innerHTML = `
         <div class="detail-header">
             <div class="detail-cover">
                 ${
@@ -298,13 +315,15 @@ function renderDetail(book, copies, currentSeries, currentGrandSeries, tracks) {
         onChange: (val) => assignGrandSeries(book.id, val),
     });
 
-    detailOverlay.classList.remove("hidden");
+    overlayEl.classList.remove("hidden");
 }
 
 function closeDetail(e) {
-    if (e && e.target !== detailOverlay) return;
+    const overlayEl = getDetailOverlay();
+    if (!overlayEl) return;
+    if (e && e.target !== overlayEl) return;
     detailRevision += 1;
-    detailOverlay.classList.add("hidden");
+    overlayEl.classList.add("hidden");
 }
 
 async function assignSeries(bookId, value) {
@@ -427,7 +446,7 @@ function renderCdDetail(cd, currentSeries, tracks) {
     if (cd.catalog_number) metaParts.push(`<div><span class="detail-meta-label">品番</span>${escapeHtml(cd.catalog_number)}</div>`);
 
     const authorLinks = cd.authors && cd.authors.length > 0
-        ? cd.authors.map((a) => `<span class="detail-author-link" onclick="location.href='/authors/?edit=${a.id}'">${escapeHtml(a.name)}</span>`).join(", ")
+        ? cd.authors.map((a) => `<a class="detail-author-link" href="/authors/?edit=${encodeURIComponent(a.id)}">${escapeHtml(a.name)}</a>`).join(", ")
         : (getCdArtistName(cd) ? escapeHtml(getCdArtistName(cd)) : "");
 
     let tracksHtml = "";
@@ -471,7 +490,10 @@ function renderCdDetail(cd, currentSeries, tracks) {
         }
     }
 
-    detailContent.innerHTML = `
+    const contentEl = getDetailContent();
+    const overlayEl = getDetailOverlay();
+    if (!contentEl || !overlayEl) return;
+    contentEl.innerHTML = `
         <div class="detail-header">
             <div class="detail-cover">
                 ${cd.cover_url
@@ -523,7 +545,7 @@ function renderCdDetail(cd, currentSeries, tracks) {
         onChange: (val) => assignCdGrandSeries(cd.originalId, val),
     });
 
-    detailOverlay.classList.remove("hidden");
+    overlayEl.classList.remove("hidden");
 }
 
 async function assignCdSeries(cdId, value) {
@@ -582,6 +604,20 @@ async function assignCdGrandSeries(cdId, value) {
 }
 
 function openCdPlayer(cdId) {
+    const cd = (allCds || []).find((item) => item.id === cdId);
+    if (window.musicPlayer && typeof window.musicPlayer.openCd === "function" && cd) {
+        closeDetail();
+        if (typeof window.musicPlayer.setAlbums === "function") {
+            window.musicPlayer.setAlbums((allCds || []).filter((c) => (c.tracks || []).some((t) => t.file_hash)));
+        }
+        window.musicPlayer.openCd(cd, true);
+        return;
+    }
+    if (window.DantalianApp?.router) {
+        closeDetail();
+        void window.DantalianApp.router.navigate(`/music/?play=${cdId}`);
+        return;
+    }
     location.href = `/music/?play=${cdId}`;
 }
 
@@ -598,6 +634,13 @@ async function deleteCd(id) {
     } catch {}
 }
 
-document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeDetail();
-});
+function bindDetailEscape(signal) {
+    document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") closeDetail();
+    }, signal ? { signal } : undefined);
+}
+window.bindDetailEscape = bindDetailEscape;
+
+if (!window.DANTALIAN_SPA) {
+    bindDetailEscape();
+}

@@ -1,3 +1,4 @@
+window.initRegisterDlsite = function initRegisterDlsite(signal) {
 const dlsiteInput = document.getElementById("dlsite-input");
 const dlsiteType = document.getElementById("dlsite-media-type");
 const dlsiteButton = document.getElementById("dlsite-btn");
@@ -44,3 +45,6 @@ document.getElementById("dlsite-form").addEventListener("submit", async (event) 
         updateDlsiteButton();
     }
 });
+
+};
+if (!window.DANTALIAN_SPA) window.initRegisterDlsite();

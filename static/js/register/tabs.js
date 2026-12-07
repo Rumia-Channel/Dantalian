@@ -1,3 +1,4 @@
+window.initRegisterTabs = function initRegisterTabs(signal) {
 // --- Tab switching ---
 const tabs = document.querySelectorAll(".register-tab");
 const isbnPanel = document.getElementById("isbn-panel");
@@ -25,3 +26,6 @@ tabs.forEach((tab) => {
         }
     });
 });
+
+};
+if (!window.DANTALIAN_SPA) window.initRegisterTabs();

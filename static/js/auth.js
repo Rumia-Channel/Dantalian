@@ -34,6 +34,9 @@
         } catch {}
         setAuthCookie(token);
         updateAuthButton();
+        if (typeof CustomEvent === "function" && typeof window.dispatchEvent === "function") {
+            try { window.dispatchEvent(new CustomEvent("dantalian:auth-cleared")); } catch {}
+        }
     }
 
     function syncAuthCookie() {
@@ -50,6 +53,9 @@
             document.cookie = cookie;
         } catch {}
         updateAuthButton();
+        if (typeof CustomEvent === "function" && typeof window.dispatchEvent === "function") {
+            try { window.dispatchEvent(new CustomEvent("dantalian:auth-cleared")); } catch {}
+        }
     }
 
 
@@ -62,6 +68,9 @@
         if (authSettings) authSettings.classList.toggle("hidden", !required);
         if (!required) clearAuthToken();
         updateAuthButton();
+        if (typeof CustomEvent === "function" && typeof window.dispatchEvent === "function") {
+            try { window.dispatchEvent(new CustomEvent("dantalian:auth-cleared")); } catch {}
+        }
     }
 
     function readCachedAuthRequirement() {
@@ -208,6 +217,13 @@
             try {
                 localStorage.setItem("dantalian_data_revision", Date.now() + "-" + Math.random().toString(36).slice(2));
             } catch {}
+            if (typeof CustomEvent === "function" && typeof window.dispatchEvent === "function") {
+                try {
+                    window.dispatchEvent(new CustomEvent("dantalian:data-mutated", {
+                        detail: { pathname: url.pathname, method: method },
+                    }));
+                } catch {}
+            }
         }
         return response;
     }
