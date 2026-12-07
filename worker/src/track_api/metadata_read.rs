@@ -13,7 +13,12 @@ const SELECT_METADATA: &str = "SELECT tm.*, c.id AS __cd_id, cm.cd_id AS __cd_me
              'transcription',a.transcription,'sort_order',a.sort_order))
      FROM (SELECT a.id,a.ndl_id,a.name,a.transcription,ta.sort_order
            FROM track_authors ta JOIN authors a ON a.id=ta.author_id
-           WHERE ta.track_id=t.id ORDER BY ta.sort_order,ta.author_id) a) AS __artists
+           WHERE ta.track_id=t.id ORDER BY ta.sort_order,ta.author_id) a) AS __artists,
+    (SELECT json_group_array(json_object('id',a.id,'ndl_id',a.ndl_id,'name',a.name,
+             'transcription',a.transcription,'sort_order',a.sort_order))
+     FROM (SELECT a.id,a.ndl_id,a.name,a.transcription,ca.sort_order
+           FROM cd_authors ca JOIN authors a ON a.id=ca.author_id
+           WHERE ca.cd_id=t.cd_id ORDER BY ca.sort_order,ca.author_id) a) AS __album_artists
     FROM tracks t
     LEFT JOIN track_metadata tm ON tm.track_id=t.id
     LEFT JOIN cds c ON c.id=t.cd_id
@@ -58,14 +63,17 @@ pub(super) async fn get(
     let has_cd_metadata = row
         .remove("__cd_metadata_id")
         .is_some_and(|value| !value.is_null());
-    let artists = row
-        .remove("__artists")
-        .and_then(|value| {
-            value
-                .as_str()
-                .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-        })
-        .unwrap_or_else(|| serde_json::json!([]));
+    let parse_authors = |value: Option<serde_json::Value>| {
+        value
+            .and_then(|value| {
+                value
+                    .as_str()
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            })
+            .unwrap_or_else(|| serde_json::json!([]))
+    };
+    let artists = parse_authors(row.remove("__artists"));
+    let album_artists = parse_authors(row.remove("__album_artists"));
     let fallback = [
         ("album", "__album", has_cd),
         ("publisher", "__publisher", has_cd),
@@ -92,9 +100,7 @@ pub(super) async fn get(
             }
         }
         object.insert("artists".into(), artists);
-        object
-            .entry("album_artists")
-            .or_insert_with(|| serde_json::json!([]));
+        object.insert("album_artists".into(), album_artists);
     }
     Response::from_json(&value)
 }

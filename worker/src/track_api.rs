@@ -443,9 +443,9 @@ pub async fn put_cd_metadata(mut req: Request, ctx: RouteContext<()>) -> Result<
     values.push(cd_id);
     for key in ["year", "genre", "composer", "isrc"] {
         let value = body.get(key);
-        if value.is_some() {
-            assignments.push(format!("{key} = excluded.{key}"));
-        }
+        // ネイティブと同じ replace 意味論: リクエストに無いキーも NULL で上書きする。
+        // patch 意味論だと、空欄を送信しないモーダルからは値を消去できない。
+        assignments.push(format!("{key} = excluded.{key}"));
         let parsed = match key {
             "year" => value
                 .and_then(|value| {
@@ -471,9 +471,6 @@ pub async fn put_cd_metadata(mut req: Request, ctx: RouteContext<()>) -> Result<
         };
         values.push(parsed);
     }
-    if assignments.is_empty() {
-        return Ok(Response::empty()?.with_status(204));
-    }
     let sql = format!(
         "INSERT INTO cd_metadata (cd_id,year,genre,composer,isrc)
          VALUES (?,?,?,?,?)
@@ -498,12 +495,151 @@ pub async fn album_tags(_req: Request, ctx: RouteContext<()>) -> Result<Response
         Ok(value) => value,
         Err(error) => return error_response(error),
     };
-    let row = ctx.d1("DB")?.prepare("SELECT (SELECT album FROM track_metadata tm JOIN tracks t ON t.id = tm.track_id WHERE t.cd_id = ? AND album IS NOT NULL AND album <> '' ORDER BY t.disc_number,t.track_number LIMIT 1) AS album, (SELECT album_artist FROM track_metadata tm JOIN tracks t ON t.id = tm.track_id WHERE t.cd_id = ? AND album_artist IS NOT NULL AND album_artist <> '' ORDER BY t.disc_number,t.track_number LIMIT 1) AS album_artist, (SELECT artist FROM track_metadata tm JOIN tracks t ON t.id = tm.track_id WHERE t.cd_id = ? AND artist IS NOT NULL AND artist <> '' ORDER BY t.disc_number,t.track_number LIMIT 1) AS artist").bind_refs([&cd_id, &cd_id, &cd_id]).map_err(db_error)?.first::<serde_json::Value>(None).await.map_err(db_error)?;
-    Response::from_json(&row.unwrap_or_else(|| serde_json::json!({})))
+    let rows = ctx
+        .d1("DB")?
+        .prepare("SELECT tm.album, tm.album_artist, tm.artist, tm.publisher, tm.label, tm.year, tm.genre, tm.composer, tm.lyrics FROM track_metadata tm JOIN tracks t ON t.id = tm.track_id WHERE t.cd_id = ? ORDER BY t.disc_number, t.track_number")
+        .bind_refs([&cd_id])
+        .map_err(db_error)?
+        .all()
+        .await
+        .map_err(db_error)?
+        .results::<AlbumTagRow>()
+        .map_err(db_error)?;
+    // ネイティブと同じ規則: フィールドごとに disc/track 順で最初の非空値を採用する。
+    let mut consensus = AlbumTagConsensus::default();
+    for row in rows {
+        let pick = |current: &mut Option<String>, value: Option<String>| {
+            if current.is_none() {
+                *current = value.filter(|text| !text.trim().is_empty());
+            }
+        };
+        pick(&mut consensus.album, row.album);
+        pick(&mut consensus.album_artist, row.album_artist);
+        pick(&mut consensus.artist, row.artist);
+        pick(&mut consensus.publisher, row.publisher);
+        pick(&mut consensus.label, row.label);
+        if consensus.year.is_none() {
+            consensus.year = row.year;
+        }
+        pick(&mut consensus.genre, row.genre);
+        pick(&mut consensus.composer, row.composer);
+        pick(&mut consensus.lyrics, row.lyrics);
+    }
+    Response::from_json(&consensus)
 }
 
-pub async fn search(_req: Request, _ctx: RouteContext<()>) -> Result<Response> {
-    Response::from_json(&Vec::<serde_json::Value>::new())
+#[derive(Debug, Deserialize)]
+struct AlbumTagRow {
+    album: Option<String>,
+    album_artist: Option<String>,
+    artist: Option<String>,
+    publisher: Option<String>,
+    label: Option<String>,
+    year: Option<i64>,
+    genre: Option<String>,
+    composer: Option<String>,
+    lyrics: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize)]
+struct AlbumTagConsensus {
+    album: Option<String>,
+    album_artist: Option<String>,
+    artist: Option<String>,
+    publisher: Option<String>,
+    label: Option<String>,
+    year: Option<i64>,
+    genre: Option<String>,
+    composer: Option<String>,
+    lyrics: Option<String>,
+}
+
+pub async fn search(req: Request, ctx: RouteContext<()>) -> Result<Response> {
+    let query = req.url()?.query_pairs().into_owned().collect::<Vec<_>>();
+    let find = |key: &str| {
+        query
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.clone())
+    };
+    let artist = find("artist").filter(|value| !value.is_empty());
+    let album = find("album").filter(|value| !value.is_empty());
+    let year = find("year").and_then(|value| value.parse::<i64>().ok());
+    let limit = find("limit")
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(100)
+        .clamp(1, 1000);
+
+    // ネイティブ (src/db/track_metadata_search.rs) と同じ検索規則。
+    // native の cd_metadata.artist カラムは書き込み経路がなく常に NULL のため、
+    // D1 スキーマに存在しないそこへの参照は外しても結果は変わらない。
+    let mut sql = String::from(
+        "SELECT t.id AS track_id, t.cd_id, t.book_id, t.title,
+                COALESCE(tm.artist, cds.artist)               AS artist,
+                COALESCE(tm.album,  cds.title)                AS album,
+                COALESCE(tm.year,   cdm.year)                 AS year,
+                COALESCE(tm.track_number, t.track_number)     AS track_number,
+                COALESCE(tm.disc_number,  t.disc_number)      AS disc_number
+         FROM tracks t
+         LEFT JOIN track_metadata tm ON tm.track_id = t.id
+         LEFT JOIN cd_metadata cdm    ON cdm.cd_id   = t.cd_id
+         LEFT JOIN cds                ON cds.id      = t.cd_id
+         WHERE 1=1",
+    );
+    // LIKE パターンは所有文字列として保持し、D1Type::Text の参照元にする。
+    let mut patterns: Vec<String> = Vec::new();
+    if let Some(artist) = &artist {
+        sql.push_str(" AND (tm.artist LIKE ? OR cds.artist LIKE ?)");
+        for _ in 0..2 {
+            patterns.push(format!("%{artist}%"));
+        }
+    }
+    if let Some(album) = &album {
+        sql.push_str(" AND (tm.album LIKE ? OR cds.title LIKE ?)");
+        for _ in 0..2 {
+            patterns.push(format!("%{album}%"));
+        }
+    }
+    if year.is_some() {
+        sql.push_str(" AND (tm.year = ? OR cdm.year = ?)");
+    }
+    sql.push_str(" ORDER BY year DESC, t.title LIMIT ?");
+
+    let mut values: Vec<D1Type> = Vec::new();
+    for pattern in &patterns {
+        values.push(D1Type::Text(pattern.as_str()));
+    }
+    if let Some(year) = year {
+        values.push(D1Type::Integer(year as i32));
+        values.push(D1Type::Integer(year as i32));
+    }
+    values.push(D1Type::Integer(limit as i32));
+
+    let db = ctx.d1("DB")?;
+    let db = crate::d1_read::read_db(&req, &db)?;
+    let rows = db
+        .prepare(&sql)
+        .bind_refs(values.iter())
+        .map_err(db_error)?
+        .all()
+        .await
+        .map_err(db_error)?
+        .results::<MetadataSearchRow>()
+        .map_err(db_error)?;
+    Response::from_json(&rows)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct MetadataSearchRow {
+    track_id: i64,
+    cd_id: Option<i64>,
+    book_id: Option<i64>,
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
+    year: Option<i64>,
+    track_number: Option<i64>,
+    disc_number: Option<i64>,
 }
 
 /// Request body for the presigned audio finalize step. The browser uploads the
