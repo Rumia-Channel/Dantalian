@@ -80,6 +80,33 @@ impl Db {
             };
             fields.push((column, value));
         }
+        // ブラウザスキャン由来の拡張メタデータは custom_json へマージ保持する
+        // (worker と同じキーset・同じ 256KiB 上限)。
+        let mut custom = serde_json::Map::new();
+        for key in [
+            "duration_seconds",
+            "sample_rate",
+            "channels",
+            "bitrate_kbps",
+            "tags",
+        ] {
+            if let Some(value) = object.remove(key) {
+                custom.insert(key.to_string(), value);
+            }
+        }
+        if !custom.is_empty() {
+            let serialized =
+                serde_json::to_string(&serde_json::Value::Object(custom)).map_err(|error| {
+                    AppError::Validation(format!("invalid custom metadata: {error}"))
+                })?;
+            if serialized.len() > 256 * 1024 {
+                return Err(AppError::Validation(
+                    "custom audio metadata is too large".to_string(),
+                ));
+            }
+            fields.push(("custom_json", Value::Text(serialized)));
+        }
+
         let mut conn = self.0.lock();
         let tx = conn.transaction().map_err(map_error)?;
         if fields.len() > 1 {
@@ -100,10 +127,15 @@ impl Db {
             }
             sql.push_str(") ON CONFLICT(track_id) DO UPDATE SET ");
             for (column, _) in fields.iter().skip(1) {
-                sql.push_str(column);
-                sql.push_str("=excluded.");
-                sql.push_str(column);
-                sql.push(',');
+                if *column == "custom_json" {
+                    // 拡張メタデータは既存値へマージする (null で個別キーを削除)。
+                    sql.push_str("custom_json=json_patch(COALESCE(track_metadata.custom_json,'{}'),excluded.custom_json),");
+                } else {
+                    sql.push_str(column);
+                    sql.push_str("=excluded.");
+                    sql.push_str(column);
+                    sql.push(',');
+                }
             }
             sql.push_str("updated_at=CURRENT_TIMESTAMP");
             tx.execute(
@@ -136,5 +168,114 @@ impl Db {
             }
         }
         tx.commit().map_err(map_error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db_models::{NewBook, NewTrack};
+
+    fn book_track(db: &Db) -> i64 {
+        let book = db
+            .insert_book(&NewBook {
+                title: "custom metadata test".to_string(),
+                ..NewBook::default()
+            })
+            .expect("book");
+        db.insert_track(
+            book.id,
+            &NewTrack {
+                disc_number: None,
+                track_number: 1,
+                title: "track".to_string(),
+                duration: None,
+            },
+        )
+        .expect("track")
+        .id
+    }
+
+    #[test]
+    fn custom_metadata_roundtrips_and_merges() {
+        let db = Db::new(":memory:").expect("database");
+        let track_id = book_track(&db);
+
+        db.patch_track_metadata(
+            track_id,
+            serde_json::json!({
+                "title": "Tagged title",
+                "duration_seconds": 123.5,
+                "sample_rate": 48000,
+                "channels": 2,
+                "tags": {"REVIEW_NOTE": "note"},
+            }),
+        )
+        .expect("patch");
+
+        let resp = db
+            .get_track_metadata_with_cd_inheritance(track_id)
+            .expect("read")
+            .expect("metadata");
+        assert_eq!(resp.title.as_deref(), Some("Tagged title"));
+        assert_eq!(
+            resp.custom.get("duration_seconds").cloned(),
+            Some(serde_json::json!(123.5))
+        );
+        assert_eq!(
+            resp.custom.get("sample_rate").cloned(),
+            Some(serde_json::json!(48000))
+        );
+        assert_eq!(
+            resp.custom.get("channels").cloned(),
+            Some(serde_json::json!(2))
+        );
+        assert_eq!(
+            resp.custom.get("tags").cloned(),
+            Some(serde_json::json!({"REVIEW_NOTE": "note"}))
+        );
+
+        // 追加分は既存値へマージし、null はそのキーだけを削除する。
+        db.patch_track_metadata(
+            track_id,
+            serde_json::json!({
+                "bitrate_kbps": 128,
+                "sample_rate": null,
+            }),
+        )
+        .expect("merge patch");
+
+        let resp = db
+            .get_track_metadata_with_cd_inheritance(track_id)
+            .expect("read")
+            .expect("metadata");
+        assert_eq!(
+            resp.custom.get("bitrate_kbps").cloned(),
+            Some(serde_json::json!(128))
+        );
+        assert!(!resp.custom.contains_key("sample_rate"));
+        assert_eq!(
+            resp.custom.get("channels").cloned(),
+            Some(serde_json::json!(2))
+        );
+    }
+
+    #[test]
+    fn custom_metadata_serializes_flat() {
+        let db = Db::new(":memory:").expect("database");
+        let track_id = book_track(&db);
+        db.patch_track_metadata(track_id, serde_json::json!({"duration_seconds": 42.0}))
+            .expect("patch");
+        let resp = db
+            .get_track_metadata_with_cd_inheritance(track_id)
+            .expect("read")
+            .expect("metadata");
+        let json = serde_json::to_value(&resp).expect("serialize");
+        // worker と同じく、拡張キーはネストではなくトップレベルに平坦化される。
+        assert_eq!(
+            json.get("duration_seconds").cloned(),
+            Some(serde_json::json!(42.0))
+        );
+        assert!(json.get("custom").is_none());
     }
 }

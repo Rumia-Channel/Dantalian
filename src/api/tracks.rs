@@ -41,7 +41,7 @@ pub async fn put_book_track_metadata(
     State(state): State<crate::AppState>,
     Path((book_id, track_id)): Path<(i64, i64)>,
     Json(body): Json<serde_json::Value>,
-) -> Result<Json<String>, axum::http::StatusCode> {
+) -> Result<axum::http::StatusCode, axum::http::StatusCode> {
     super::track_access::patch_metadata(&state, TrackParent::Book(book_id), track_id, body).await
 }
 
