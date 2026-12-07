@@ -54,6 +54,8 @@ jobs:
           bun run test:browser
       - name: Verify host import boundaries
         run: node --test scripts/bibi/distribution.test.mjs
+      - name: Test SPA lifecycle and persistent audio
+        run: npm run test:spa
       - name: Import verified reader
         run: |
           node scripts/import_bibi.mjs .tmp/bibi-source

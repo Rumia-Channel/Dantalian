@@ -187,27 +187,87 @@ test('music deep links and history navigation keep the current audio playing', a
         id: 1, title: 'SPA playback album', media_type: 'cd',
         tracks: [{ id: 1, track_number: 1, title: 'Continuous track', file_hash: 'fixture.wav', file_name: 'fixture.wav', duration_seconds: 20 }],
     }];
+    fixture.state.catalogue = [{ id: 1, title: 'Immutable S3 EPUB', authors: [] }];
     fixture.state.authors = [{ id: 7, name: 'SPA fixture artist' }];
     try {
         await page.goto(fixture.origin + '/music?view=grid');
         const play = page.getByRole('button', { name: 'SPA playback albumを再生' });
         await play.click({ timeout: 5000 });
-        const currentTime = () => window.DantalianApp.audioRuntime.engine.audio.currentTime;
-        await page.waitForFunction(currentTime, undefined, { timeout: 5000 });
-        const start = await page.evaluate(currentTime);
+        const playback = await page.evaluateHandle(() => {
+            const { engine } = window.DantalianApp.audioRuntime;
+            return { engine, audio: engine.audio, track: engine.current() };
+        });
+        await page.waitForFunction(({ audio }) => !audio.paused && audio.currentTime > 0, playback, { timeout: 5000 });
+        const start = await playback.evaluate(({ audio }) => audio.currentTime);
         await page.getByRole('button', { name: '一覧に戻る' }).click();
         await page.locator('#nav-authors').click();
-        await page.getByText('SPA fixture artist', { exact: true }).waitFor();
+        await page.getByText('SPA fixture artist', { exact: true }).waitFor({ timeout: 5000 });
         await page.goBack();
-        await play.waitFor();
+        await play.waitFor({ timeout: 5000 });
         assert.equal(new URL(page.url()).search, '?view=grid');
-        await page.waitForFunction((time) => {
-            const { audio } = window.DantalianApp.audioRuntime.engine;
-            return !audio.paused && audio.currentTime > time;
-        }, start, { timeout: 5000 });
+
+        const assertPlayback = async (route) => assert.equal(
+            await playback.evaluate(({ engine, audio, track }) =>
+                window.DantalianApp.audioRuntime.engine === engine
+                && engine.audio === audio && engine.current() === track && !audio.paused), true, route);
+        for (const [nav, visible] of [
+            ['home', page.locator('#book-grid').getByText('Immutable S3 EPUB', { exact: true })],
+            ['books', page.getByRole('link', { name: 'Immutable S3 EPUBを読む' })],
+            ['register', page.locator('#register-form')],
+            ['manage', page.getByRole('tab', { name: '設定', exact: true })],
+            ['licenses', page.getByRole('heading', { name: 'ライセンス', exact: true })],
+        ]) {
+            await page.locator(`#nav-${nav}`).click({ timeout: 5000 });
+            await visible.waitFor({ timeout: 5000 });
+            await page.locator(`#nav-${nav}[aria-current=page]`).waitFor({ timeout: 5000 });
+            await assertPlayback(nav);
+        }
+        await page.locator('#nav-home').click({ timeout: 5000 });
+        await page.locator('#book-grid').getByText('Immutable S3 EPUB', { exact: true }).click({ timeout: 5000 });
+        await page.getByRole('link', { name: '編集', exact: true }).click({ timeout: 5000 });
+        await page.locator('#edit-form').waitFor({ timeout: 5000 });
+        await assertPlayback('edit');
+        await page.locator('#nav-music').click({ timeout: 5000 });
+        await play.waitFor({ timeout: 5000 });
+        await assertPlayback('music');
+        assert.ok(await playback.evaluate(({ audio }) => audio.currentTime) > start);
     } finally {
         fixture.state.cds = [];
         fixture.state.authors = [];
+        fixture.state.catalogue = [];
+    }
+});
+
+test('cancelling browser Back keeps unsaved registration input and its URL', async () => {
+    await page.goto(fixture.origin + '/');
+    await page.locator('#nav-register').click({ timeout: 5000 });
+    const isbn = page.getByRole('textbox', { name: 'ISBN', exact: true });
+    await isbn.fill('9784000000000');
+    await page.goBack();
+    await page.getByRole('button', { name: 'キャンセル', exact: true }).click({ timeout: 5000 });
+    await page.waitForURL('**/register/', { timeout: 5000 });
+    assert.equal(await isbn.inputValue(), '9784000000000');
+    await page.goBack();
+    await page.getByRole('button', { name: 'OK', exact: true }).click({ timeout: 5000 });
+    await page.getByRole('heading', { name: /登録済み一覧/ }).waitFor({ timeout: 5000 });
+});
+
+test('an active shell refuses an uncached page module from a different generation', async () => {
+    await page.goto(fixture.origin + '/');
+    await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller), undefined, { timeout: 8000 });
+    const originalVersion = fixture.state.assetVersion;
+    try {
+        fixture.state.assetVersion = 'cache-fixture-next';
+        await page.evaluate(async () => (await navigator.serviceWorker.ready).update());
+        const update = page.getByRole('button', { name: '更新する' });
+        await update.waitFor({ timeout: 8000 });
+        await page.locator('#nav-music').click({ timeout: 5000 });
+        await page.getByRole('heading', { name: '読み込みに失敗しました' }).waitFor({ timeout: 5000 });
+        await update.click();
+        await page.getByRole('heading', { name: /音楽/ }).waitFor({ timeout: 8000 });
+        assert.equal(new URL(page.url()).pathname, '/music/');
+    } finally {
+        fixture.state.assetVersion = originalVersion;
     }
 });
 

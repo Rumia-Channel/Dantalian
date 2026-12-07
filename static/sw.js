@@ -57,15 +57,15 @@ function shouldBypass(request, url) {
     return false;
 }
 
-function isCurrentAsset(response) {
+function isAssetVersion(response, version) {
     return response.ok && response.type === "basic"
-        && response.headers.get("X-Dantalian-Asset-Version") === SW_VERSION;
+        && response.headers.get("X-Dantalian-Asset-Version") === version;
 }
 
 self.addEventListener("install", (event) => {
     event.waitUntil((async () => {
         const shell = await fetch("/", { cache: "reload" });
-        if (!isCurrentAsset(shell)) throw new Error("App Shell version mismatch");
+        if (!isAssetVersion(shell, SW_VERSION)) throw new Error("App Shell version mismatch");
         const html = await shell.clone().text();
         const urls = new Set();
         for (const [, value] of html.matchAll(/"(\/[^"\s]+\?v=[^"\s]+)"/g)) {
@@ -76,7 +76,7 @@ self.addEventListener("install", (event) => {
         const cache = await caches.open(SHELL_CACHE);
         await Promise.all(Array.from(urls, async (url) => {
             const asset = await fetch(url, { cache: "reload" });
-            if (!isCurrentAsset(asset)) throw new Error(`App Shell asset version mismatch: ${url}`);
+            if (!isAssetVersion(asset, SW_VERSION)) throw new Error(`App Shell asset version mismatch: ${url}`);
             await cache.put(url, asset);
         }));
         await cache.put("/", shell);
@@ -111,16 +111,25 @@ self.addEventListener("fetch", (event) => {
     }
     if (shouldBypass(request, url)) return;
 
-    // バージョン固定された静的アセット: 現行 SW バージョンに一致するものだけ cache-first で応答。
+    // Bibi と standalone ページには異なるハッシュもあるため、世代の照合は
+    // App Shell のクライアントと、この SW が管理するアセットに限定する。
     if (isVersionedStaticAsset(url)) {
         const requestedVersion = url.searchParams.get("v");
-        if (requestedVersion !== SW_VERSION) return;
         event.respondWith((async () => {
-            const cache = await caches.open(SHELL_CACHE);
-            const cached = await cache.match(request);
+            const current = requestedVersion === SW_VERSION;
+            if (!current) {
+                const client = event.clientId && await self.clients.get(event.clientId);
+                if (!client || !SPA_NAV_PATHS.has(new URL(client.url).pathname)) return fetch(request);
+            }
+            const cache = current ? await caches.open(SHELL_CACHE) : null;
+            const cached = await cache?.match(request);
             if (cached) return cached;
             const response = await fetch(request, { cache: "no-store" });
-            if (isCurrentAsset(response)) await cache.put(request, response.clone()).catch(() => {});
+            if (!response.ok) return response;
+            if (!isAssetVersion(response, requestedVersion)) {
+                return new Response("App Shell update required", { status: 503 });
+            }
+            if (cache) await cache.put(request, response.clone()).catch(() => {});
             return response;
         })());
         return;

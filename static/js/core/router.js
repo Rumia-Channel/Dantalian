@@ -281,6 +281,10 @@ export class SpaRouter {
         this.destroyed = false;
         this.dirty = false;
         this._currentSearch = "";
+        this._entryIndex = 0;
+        this._popAttempt = 0;
+        this._popConfirmation = null;
+        this._traversalScroll = new Map();
         this._restoreTimer = null;
 
         // ページ側のフック。ページモジュールのエクスポート (module.renderPage 等) を最優先し、
@@ -318,6 +322,7 @@ export class SpaRouter {
         if (history && typeof history.replaceState === "function" && !this._currentState()) {
             this._replaceState(this._buildState(this.window.location.pathname, { index: 0 }));
         }
+        this._entryIndex = this._historyIndex();
         this.document.addEventListener("click", this._clickHandler, true);
         this.window.addEventListener("popstate", this._popStateHandler);
         this.window.addEventListener("beforeunload", this._beforeUnloadHandler);
@@ -373,7 +378,7 @@ export class SpaRouter {
     }
 
     reload() {
-        return this._navigate(this.window.location.pathname, { history: "replace", revalidate: true });
+        return this._navigate(this.window.location.href, { history: "replace", revalidate: true });
     }
 
     isActive(navigationId) {
@@ -383,6 +388,11 @@ export class SpaRouter {
     _currentState() {
         const state = this.window.history ? this.window.history.state : null;
         return state && state[this.historyStateKey] === true ? state : null;
+    }
+
+    _historyIndex() {
+        const browserIndex = this.window.navigation?.currentEntry?.index;
+        return browserIndex >= 0 ? browserIndex : this._currentState()?.index;
     }
 
     _buildState(pathname, { index } = {}) {
@@ -401,6 +411,10 @@ export class SpaRouter {
 
     _pushState(state, url) {
         this.window.history.pushState(state, "", url);
+        this._entryIndex = this._historyIndex();
+        for (const index of this._traversalScroll.keys()) {
+            if (index >= this._entryIndex) this._traversalScroll.delete(index);
+        }
     }
 
     _resolveTarget(to) {
@@ -427,13 +441,34 @@ export class SpaRouter {
         void this._navigate(anchor.getAttribute("href"), { history: "push" });
     }
 
-    _onPopState() {
-        // popstate は新しい履歴エントリを作らないので、dirty 確認も不要。
-        void this._navigate(this.window.location.pathname + this.window.location.search, {
-            history: "popstate",
-            hash: this.window.location.hash,
-            skipBeforeLeave: true,
-        });
+    async _onPopState() {
+        const href = this.window.location.href;
+        const target = this._resolveTarget(href);
+        const index = this._historyIndex();
+        const previous = this._entryIndex;
+        const attempt = ++this._popAttempt;
+        if (this._restoreTimer != null) {
+            clearTimeout(this._restoreTimer);
+            this._restoreTimer = null;
+        }
+        if (index === previous && this._isSameView(target)) return;
+
+        const scroll = this._scrollPosition();
+        if (this.dirty && !this._isSameView(target)) {
+            this._popConfirmation ??= this._askBeforeLeave(target).finally(() => {
+                this._popConfirmation = null;
+            });
+            const allowed = await this._popConfirmation;
+            if (this.destroyed || attempt !== this._popAttempt || this.window.location.href !== href) return;
+            if (!allowed) {
+                if (index != null && previous != null && index !== previous) this.window.history.go(previous - index);
+                return;
+            }
+        }
+
+        if (previous != null && previous !== index) this._traversalScroll.set(previous, scroll);
+        this._entryIndex = index;
+        await this._navigate(href, { history: "popstate", skipBeforeLeave: true });
     }
 
     _onBeforeUnload(event) {
@@ -451,20 +486,23 @@ export class SpaRouter {
         const historyMode = options.history || "push";
 
         // 1. 現在の画面の dirty 確認は、まだ何も破棄する前に行う。中止時は無傷。
-        if (!options.skipBeforeLeave && (this.currentRoute || this.dirty)) {
+        if (!options.skipBeforeLeave && (this.currentRoute || this.dirty)
+            && (options.revalidate || !this._isSameView(target))) {
             const allowed = await this._askBeforeLeave(target);
             if (!allowed) return false;
         }
 
-        // 2. 同じ画面 (query とハッシュのみの違い) は再描画せず、履歴・ハッシュ・スクロールだけ更新する。
+        // 同じ画面（たとえばフラグメントの変更）はフォームを作り直さない。
         if (!options.revalidate && this._isSameView(target)) {
             const state = this._currentState();
+            const url = target.path + target.search + target.hash;
             if (historyMode === "push") {
-                // ハッシュだけの重複エントリは積まない (同一 URL は replace)。
-                if (target.hash && this.window.location.hash === target.hash) this._replaceState(this._buildState(target.path, { index: state && state.index != null ? state.index : 0 }));
-                else this._pushState(this._buildState(target.path, { index: this._nextIndex() }), target.path + target.search + target.hash);
+                if (new URL(url, this.origin).href !== this.window.location.href) {
+                    this._saveScroll();
+                    this._pushState(this._buildState(target.path, { index: this._nextIndex() }), url);
+                }
             } else if (historyMode === "replace") {
-                this._replaceState(this._buildState(target.path, { index: state && state.index != null ? state.index : 0 }));
+                this._replaceState(this._buildState(target.path, { index: state?.index }), url);
             }
             this._currentSearch = target.search;
             this._applyHash(target.hash);
@@ -487,7 +525,7 @@ export class SpaRouter {
         const state = this._currentState();
 
         // 離れる画面のスクロール位置は、履歴を書き換える前に現在のエントリへ記録する。
-        if (!options.revalidate) this._saveScroll();
+        if (!options.revalidate && historyMode !== "popstate") this._saveScroll();
 
         if (!target.route) {
             if (historyMode === "push") this._pushState(this._buildState(target.path, { index: this._nextIndex() }), target.path + target.search + target.hash);
@@ -497,7 +535,7 @@ export class SpaRouter {
         if (historyMode === "push") {
             this._pushState(this._buildState(target.path, { index: this._nextIndex() }), target.path + target.search + target.hash);
         } else if (historyMode === "replace") {
-            this._replaceState(this._buildState(target.path, { index: state && state.index != null ? state.index : 0 }), target.path + target.search + target.hash);
+            this._replaceState(this._buildState(target.path, { index: state?.index }), target.path + target.search + target.hash);
         }
 
         const task = () => this._enter(scope, target);
@@ -778,13 +816,18 @@ export class SpaRouter {
         }
     }
 
-    _saveScroll() {
-        const state = this._currentState();
-        if (!state) return;
-        const scroll = {
+    _scrollPosition() {
+        return {
             x: this.window.scrollX || this.window.pageXOffset || 0,
             y: this.window.scrollY || this.window.pageYOffset || 0,
         };
+    }
+
+    _saveScroll() {
+        const state = this._currentState();
+        if (!state) return;
+        const scroll = this._scrollPosition();
+        this._traversalScroll.delete(this._entryIndex);
         this.window.history.replaceState({ ...state, scroll }, "", null);
         if (this.saveScroll) {
             try { this.saveScroll(scroll); } catch (error) { reportError(error, "saveScroll"); }
@@ -792,7 +835,7 @@ export class SpaRouter {
     }
 
     _restoreScroll(state) {
-        const scroll = state && state.scroll;
+        const scroll = this._traversalScroll.get(this._entryIndex) || state?.scroll;
         if (!scroll) return;
         const apply = () => {
             if (this.destroyed) return;
@@ -881,7 +924,7 @@ export class SpaRouter {
     _showLoadError(info, error) {
         const detail = error && error.message ? error.message : String(error || "不明なエラー");
         this._renderStatus("error", `「${info.route.view}」を読み込めませんでした: ${detail}`, [
-            { label: "再試行", className: "btn btn-primary", onClick: () => { void this._navigate(info.path, { history: "replace", revalidate: true }); } },
+            { label: "再試行", className: "btn btn-primary", onClick: () => { void this.reload(); } },
         ]);
         this._notifyNavigate(info.navigationId, { ...info.route, path: info.path }, error);
         this.currentRoute = null;

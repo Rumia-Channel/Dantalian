@@ -703,6 +703,40 @@ test("the dirty guard confirms before leaving; cancelling keeps the page", async
   assert.equal(page.history.state.dirty, false);
 });
 
+test("Back and Forward ask before discarding edits and restore the entry on cancel", async () => {
+  const page = createPage();
+  const module = await loadModule(page);
+  let allow = false;
+  let prompts = 0;
+  const router = buildRouter(module, page, {
+    renderPage: async () => undefined,
+    confirm: async () => { prompts += 1; return allow; },
+  }, { hooks: false });
+  router.start();
+  await router.navigate("/edit/?book=1");
+  await router.navigate("/register/?tab=manual");
+  await router.navigate("/manage/");
+  page.pop();
+  await flush();
+  router.markDirty(true);
+  for (const traverse of [() => page.pop(), () => page.forward()]) {
+    traverse();
+    await flush();
+    assert.equal(page.location.pathname, "/register/");
+    assert.equal(page.location.search, "?tab=manual");
+    assert.equal(router.currentRoute.name, "register");
+    assert.equal(router.isDirty(), true);
+    assert.equal(page.history.length, 4);
+  }
+  allow = true;
+  page.pop();
+  await flush();
+  assert.equal(router.currentRoute.name, "edit");
+  assert.equal(page.location.search, "?book=1");
+  assert.equal(router.isDirty(), false);
+  assert.equal(prompts, 3);
+});
+
 test("beforeunload only prompts while the page is dirty", async () => {
   const page = createPage();
   const module = await loadModule(page);
@@ -738,6 +772,7 @@ test("scroll positions are saved per history entry and restored on back/forward"
   page.setScroll(0, 1200);
   await router.navigate("/music/");
   assert.equal(page.history.entries[1].state.scroll.y, 1200);
+  page.setScroll(0, 640);
 
   page.pop();
   await flush();
@@ -748,6 +783,11 @@ test("scroll positions are saved per history entry and restored on back/forward"
   await flush();
   assert.equal(page.scrollCalls.at(-1)[1], 480);
   assert.equal(page.history.length, 3);
+  page.forward();
+  await flush();
+  page.forward();
+  await flush();
+  assert.equal(page.scrollCalls.at(-1)[1], 640, "forward restores the page left via Back");
 });
 
 test("custom save/restore hooks replace window.scrollTo", async () => {
@@ -823,8 +863,9 @@ test("module load errors render an error view whose retry re-runs the load", asy
   const module = await loadModule(page);
   let attempts = 0;
   let renders = 0;
+  const rendered = [];
   const router = buildRouter(module, page, {
-    renderPage: async () => { renders += 1; },
+    renderPage: async (context) => { renders += 1; rendered.push([context.search, context.hash]); },
     load: async () => {
       attempts += 1;
       if (attempts === 1) throw new Error("chunk missing");
@@ -832,7 +873,7 @@ test("module load errors render an error view whose retry re-runs the load", asy
     },
   });
   router.start();
-  assert.equal(await router.navigate("/books/"), false);
+  assert.equal(await router.navigate("/books/?q=title#section"), false);
   assert.equal(page.document.title, "Dantalian - 読み込みエラー");
   assert.equal(page.body.getAttribute("data-route"), "error");
   const status = page.outlet.children[0];
@@ -847,6 +888,7 @@ test("module load errors render an error view whose retry re-runs the load", asy
   assert.equal(attempts, 2, "retry loads the modules again");
   assert.equal(renders, 1);
   assert.equal(router.currentRoute.name, "books");
+  assert.deepEqual(rendered, [["?q=title", "#section"]]);
   assert.equal(page.document.title, "Dantalian - 本");
 });
 
