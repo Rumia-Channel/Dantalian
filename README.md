@@ -67,6 +67,17 @@ cp .env.sample .env
 cargo run --features native --bin dantalian
 ```
 
+Windows では、C++ ビルドツールと Windows SDK をインストールし、Visual Studio の **x64 Native Tools Command Prompt** から同じ `cargo` コマンドを実行します。WSL は不要です。
+
+`cargo-argfile` の作成がアクセス拒否になる環境では、開発者コマンドプロンプトで作業ツリー内の一時ディレクトリを指定してからビルドします。変更はそのシェル内だけに適用されます。
+
+```bat
+if not exist .tmp\windows-build-temp mkdir .tmp\windows-build-temp
+set "TEMP=%CD%\.tmp\windows-build-temp"
+set "TMP=%TEMP%"
+cargo build --locked --features native --bin dantalian
+```
+
 リリースビルドを作成する場合:
 
 ```sh
