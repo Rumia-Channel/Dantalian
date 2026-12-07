@@ -1,7 +1,14 @@
 function bookReaderUrl(bookId, fileId) {
+    const from = location.pathname + location.search + location.hash;
+    const reader = window.DantalianApp?.reader;
+    if (reader && typeof reader.buildLaunchUrl === "function") {
+        try {
+            return reader.buildLaunchUrl({ bookId, fileId: fileId ?? undefined, from });
+        } catch {}
+    }
     const parameters = new URLSearchParams({
         book: String(bookId),
-        from: location.pathname + location.search + location.hash,
+        from,
     });
     if (fileId != null) parameters.set("file", String(fileId));
     return `/reader/?${parameters}`;
@@ -13,9 +20,16 @@ function isCatalogueBook(item) {
 
 // Web 小説はローカルに書籍レコードが無いので、専用の読書 URL へ遷移する。
 function narouReaderUrl(narouId) {
+    const from = location.pathname + location.search + location.hash;
+    const reader = window.DantalianApp?.reader;
+    if (reader && typeof reader.buildLaunchUrl === "function") {
+        try {
+            return reader.buildLaunchUrl({ narouId, from });
+        } catch {}
+    }
     const parameters = new URLSearchParams({
         narou: String(narouId),
-        from: location.pathname + location.search + location.hash,
+        from,
     });
     return `/reader/?${parameters}`;
 }

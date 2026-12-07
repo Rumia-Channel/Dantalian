@@ -98,6 +98,8 @@ fn main() {
         "static/js/core/store.js",
         "static/js/core/router.js",
         "static/js/core/bootstrap.js",
+        "static/js/pages/catalogue.js",
+        "static/js/pages/music.js",
         "static/js/app.js",
         "static/js/theme.js",
         "static/js/pwa.js",

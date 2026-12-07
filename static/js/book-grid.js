@@ -1,16 +1,14 @@
-const isBooksCatalogue = document.body.dataset.catalogue === "books";
-const catalogueStoragePrefix = isBooksCatalogue ? "dantalian_books" : "dantalian";
-const catalogueSearchKey = isBooksCatalogue ? "dantalian_books_search" : "dantalian_book_search";
+let isBooksCatalogue = document.body.dataset.catalogue === "books";
+let catalogueStoragePrefix = isBooksCatalogue ? "dantalian_books" : "dantalian";
+let catalogueSearchKey = isBooksCatalogue ? "dantalian_books_search" : "dantalian_book_search";
 let currentView = localStorage.getItem(`${catalogueStoragePrefix}_view`) || "author";
 let currentSort = localStorage.getItem(`${catalogueStoragePrefix}_sort`) || "id";
-const storedTypeFilter = localStorage.getItem("dantalian_type_filter");
-let currentTypeFilter = !isBooksCatalogue && ["all", "book", "cd", "audiobook"].includes(storedTypeFilter)
-    ? storedTypeFilter
-    : "all";
-const authorBookGrid = document.getElementById("book-grid");
-const bookSearchInput = document.getElementById("book-search-input");
-const bookSearchClear = document.getElementById("book-search-clear");
-let currentSearchQuery = localStorage.getItem(catalogueSearchKey) || "";
+let currentTypeFilter = "all";
+let authorBookGrid = null;
+let bookSearchInput = null;
+let bookSearchClear = null;
+let currentSearchQuery = "";
+let collapsedAuthorGroups = new Set();
 
 function loadCollapsedAuthorGroups() {
     try {
@@ -20,8 +18,6 @@ function loadCollapsedAuthorGroups() {
         return [];
     }
 }
-
-const collapsedAuthorGroups = new Set(loadCollapsedAuthorGroups());
 
 function saveCollapsedAuthorGroups() {
     localStorage.setItem(`${catalogueStoragePrefix}_collapsed_author_groups`, JSON.stringify([...collapsedAuthorGroups]));
@@ -80,68 +76,143 @@ function getAllItems() {
     return items;
 }
 
-document.querySelectorAll(".view-tab").forEach((tab) => {
-    tab.addEventListener("click", () => {
-        document.querySelectorAll(".view-tab").forEach((t) => t.classList.remove("active"));
-        tab.classList.add("active");
-        document.querySelectorAll(".view-tab").forEach((t) => t.setAttribute("aria-selected", String(t === tab)));
-        currentView = tab.dataset.view;
-        localStorage.setItem(`${catalogueStoragePrefix}_view`, currentView);
-        renderItems();
-    });
-});
+function mountBookGrid(options = {}) {
+    isBooksCatalogue = typeof options.booksOnly === "boolean"
+        ? options.booksOnly
+        : document.body.dataset.catalogue === "books";
+    catalogueStoragePrefix = isBooksCatalogue ? "dantalian_books" : "dantalian";
+    catalogueSearchKey = isBooksCatalogue ? "dantalian_books_search" : "dantalian_book_search";
 
-document.getElementById("sort-buttons").addEventListener("click", (e) => {
-    const btn = e.target.closest(".width-btn");
-    if (!btn) return;
-    currentSort = btn.dataset.sort;
-    localStorage.setItem(`${catalogueStoragePrefix}_sort`, currentSort);
-    document.querySelectorAll("#sort-buttons .width-btn").forEach((b) => {
-        b.classList.toggle("active", b.dataset.sort === currentSort);
-    });
-    renderItems();
-});
+    const query = options.query || {};
+    const storedView = localStorage.getItem(`${catalogueStoragePrefix}_view`) || "author";
+    const storedSort = localStorage.getItem(`${catalogueStoragePrefix}_sort`) || "id";
+    const storedTypeFilter = localStorage.getItem("dantalian_type_filter");
 
-bookSearchInput.value = currentSearchQuery;
-bookSearchClear.classList.toggle("hidden", currentSearchQuery.length === 0);
+    currentView = ["author", "grid"].includes(query.view) ? query.view : storedView;
+    currentSort = ["id", "title", "publish_date"].includes(query.sort) ? query.sort : storedSort;
+    currentTypeFilter = !isBooksCatalogue
+        ? (["all", "book", "cd", "audiobook"].includes(query.type)
+            ? query.type
+            : (["all", "book", "cd", "audiobook"].includes(storedTypeFilter) ? storedTypeFilter : "all"))
+        : "all";
+    currentSearchQuery = query.q != null ? String(query.q).trim() : (localStorage.getItem(catalogueSearchKey) || "");
+    collapsedAuthorGroups = new Set(loadCollapsedAuthorGroups());
 
-bookSearchInput.addEventListener("input", () => {
-    currentSearchQuery = bookSearchInput.value.trim();
-    localStorage.setItem(catalogueSearchKey, currentSearchQuery);
-    bookSearchClear.classList.toggle("hidden", currentSearchQuery.length === 0);
-    renderItems();
-});
+    authorBookGrid = document.getElementById("book-grid");
+    bookSearchInput = document.getElementById("book-search-input");
+    bookSearchClear = document.getElementById("book-search-clear");
 
-bookSearchClear.addEventListener("click", () => {
-    bookSearchInput.value = "";
-    currentSearchQuery = "";
-    localStorage.removeItem(catalogueSearchKey);
-    bookSearchClear.classList.add("hidden");
-    renderItems();
-    bookSearchInput.focus();
-});
-
-authorBookGrid.addEventListener("click", (e) => {
-    const btn = e.target.closest(".author-group-header");
-    if (!btn || !authorBookGrid.contains(btn)) return;
-
-    const group = btn.closest(".author-group");
-    const groupKey = group?.dataset.authorGroup;
-    if (!group || !groupKey) return;
-
-    e.preventDefault();
-    e.stopPropagation();
-
-    const isCollapsed = group.classList.toggle("author-group--collapsed");
-    btn.setAttribute("aria-expanded", String(!isCollapsed));
-
-    if (isCollapsed) {
-        collapsedAuthorGroups.add(groupKey);
-    } else {
-        collapsedAuthorGroups.delete(groupKey);
+    const controller = new AbortController();
+    const signal = controller.signal;
+    if (options.signal) {
+        if (options.signal.aborted) controller.abort();
+        else options.signal.addEventListener("abort", () => controller.abort(), { once: true });
     }
-    saveCollapsedAuthorGroups();
-});
+    const listenOpts = { signal };
+
+    document.querySelectorAll(".view-tab").forEach((tab) => {
+        tab.classList.toggle("active", tab.dataset.view === currentView);
+        tab.setAttribute("aria-selected", String(tab.dataset.view === currentView));
+        tab.addEventListener("click", () => {
+            document.querySelectorAll(".view-tab").forEach((t) => {
+                t.classList.toggle("active", t === tab);
+                t.setAttribute("aria-selected", String(t === tab));
+            });
+            currentView = tab.dataset.view;
+            localStorage.setItem(`${catalogueStoragePrefix}_view`, currentView);
+            renderItems();
+        }, listenOpts);
+    });
+
+    const sortButtons = document.getElementById("sort-buttons");
+    if (sortButtons) {
+        sortButtons.querySelectorAll(".width-btn").forEach((btn) => {
+            btn.classList.toggle("active", btn.dataset.sort === currentSort);
+        });
+        sortButtons.addEventListener("click", (e) => {
+            const btn = e.target.closest(".width-btn");
+            if (!btn) return;
+            currentSort = btn.dataset.sort;
+            localStorage.setItem(`${catalogueStoragePrefix}_sort`, currentSort);
+            sortButtons.querySelectorAll(".width-btn").forEach((b) => {
+                b.classList.toggle("active", b.dataset.sort === currentSort);
+            });
+            renderItems();
+        }, listenOpts);
+    }
+
+    const typeButtons = document.getElementById("type-filter-buttons");
+    if (typeButtons) {
+        typeButtons.querySelectorAll(".width-btn").forEach((btn) => {
+            btn.classList.toggle("active", btn.dataset.type === currentTypeFilter);
+        });
+        typeButtons.addEventListener("click", (e) => {
+            const btn = e.target.closest(".width-btn");
+            if (!btn) return;
+            currentTypeFilter = btn.dataset.type;
+            localStorage.setItem("dantalian_type_filter", currentTypeFilter);
+            typeButtons.querySelectorAll(".width-btn").forEach((b) => {
+                b.classList.toggle("active", b.dataset.type === currentTypeFilter);
+            });
+            renderItems();
+        }, listenOpts);
+    }
+
+    if (bookSearchInput) {
+        bookSearchInput.value = currentSearchQuery;
+        bookSearchInput.addEventListener("input", () => {
+            currentSearchQuery = bookSearchInput.value.trim();
+            localStorage.setItem(catalogueSearchKey, currentSearchQuery);
+            if (bookSearchClear) bookSearchClear.classList.toggle("hidden", currentSearchQuery.length === 0);
+            renderItems();
+        }, listenOpts);
+    }
+    if (bookSearchClear) {
+        bookSearchClear.classList.toggle("hidden", currentSearchQuery.length === 0);
+        bookSearchClear.addEventListener("click", () => {
+            if (bookSearchInput) bookSearchInput.value = "";
+            currentSearchQuery = "";
+            localStorage.removeItem(catalogueSearchKey);
+            bookSearchClear.classList.add("hidden");
+            renderItems();
+            if (bookSearchInput) bookSearchInput.focus();
+        }, listenOpts);
+    }
+
+    if (authorBookGrid) {
+        authorBookGrid.addEventListener("click", (e) => {
+            const btn = e.target.closest(".author-group-header");
+            if (!btn || !authorBookGrid.contains(btn)) return;
+
+            const group = btn.closest(".author-group");
+            const groupKey = group?.dataset.authorGroup;
+            if (!group || !groupKey) return;
+
+            e.preventDefault();
+            e.stopPropagation();
+
+            const isCollapsed = group.classList.toggle("author-group--collapsed");
+            btn.setAttribute("aria-expanded", String(!isCollapsed));
+
+            if (isCollapsed) {
+                collapsedAuthorGroups.add(groupKey);
+            } else {
+                collapsedAuthorGroups.delete(groupKey);
+            }
+            saveCollapsedAuthorGroups();
+        }, listenOpts);
+    }
+
+    return {
+        dispose() {
+            controller.abort();
+            authorBookGrid = null;
+            bookSearchInput = null;
+            bookSearchClear = null;
+        },
+    };
+}
+window.mountBookGrid = mountBookGrid;
 
 function getPrimaryAuthor(book) {
     if (book.authors && book.authors.length > 0) {
@@ -725,20 +796,25 @@ function renderItemsByAuthor(items) {
 }
 
 function renderItems() {
+    const bookGrid = authorBookGrid || document.getElementById("book-grid");
+    const bookCount = document.getElementById("book-count");
+    if (!bookGrid) return;
     const allItems = getAllItems();
     if (allItems.length === 0) {
         bookGrid.innerHTML = `<p class="empty-state">${isBooksCatalogue
             ? "ISBN/ISDNで本を登録してください"
             : "ISBN/JANで書籍またはCDを登録してください"}</p>`;
-        bookCount.textContent = "(0件)";
+        if (bookCount) bookCount.textContent = "(0件)";
         return;
     }
 
     const items = getFilteredItems();
     const totalCount = getAllItems().length;
-    bookCount.textContent = currentSearchQuery
-        ? `(${items.length} / ${totalCount}件)`
-        : `(${totalCount}件)`;
+    if (bookCount) {
+        bookCount.textContent = currentSearchQuery
+            ? `(${items.length} / ${totalCount}件)`
+            : `(${totalCount}件)`;
+    }
 
     if (items.length === 0) {
         bookGrid.className = "";
@@ -756,32 +832,6 @@ function renderItems() {
     }
 }
 
-(function initSortButtons() {
-    document.querySelectorAll("#sort-buttons .width-btn").forEach((btn) => {
-        btn.classList.toggle("active", btn.dataset.sort === currentSort);
-    });
-})();
-
-(function initViewTabs() {
-    document.querySelectorAll(".view-tab").forEach((tab) => {
-        tab.classList.toggle("active", tab.dataset.view === currentView);
-        tab.setAttribute("aria-selected", String(tab.dataset.view === currentView));
-    });
-})();
-
-(function initTypeFilterButtons() {
-    document.querySelectorAll("#type-filter-buttons .width-btn").forEach((btn) => {
-        btn.classList.toggle("active", btn.dataset.type === currentTypeFilter);
-    });
-})();
-
-document.getElementById("type-filter-buttons")?.addEventListener("click", (e) => {
-    const btn = e.target.closest(".width-btn");
-    if (!btn) return;
-    currentTypeFilter = btn.dataset.type;
-    localStorage.setItem("dantalian_type_filter", currentTypeFilter);
-    document.querySelectorAll("#type-filter-buttons .width-btn").forEach((b) => {
-        b.classList.toggle("active", b.dataset.type === currentTypeFilter);
-    });
-    renderItems();
-});
+if (!window.DANTALIAN_SPA && document.getElementById("book-grid")) {
+    mountBookGrid();
+}
