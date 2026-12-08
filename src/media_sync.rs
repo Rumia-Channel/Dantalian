@@ -52,9 +52,7 @@ impl MediaType {
     fn allowed_exts(&self) -> &'static [&'static str] {
         match self {
             MediaType::Images => &["jpg", "jpeg", "png", "webp", "gif", "avif"],
-            MediaType::Audio => &[
-                "mp3", "wav", "flac", "ogg", "m4a", "mp4", "aac", "opus", "webm",
-            ],
+            MediaType::Audio => &["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus", "webm"],
             MediaType::Epubs => &["epub", "pdf", "zip"],
         }
     }
@@ -78,7 +76,7 @@ impl MediaType {
             "wav" => "audio/wav",
             "flac" => "audio/flac",
             "ogg" => "audio/ogg",
-            "m4a" | "mp4" => "audio/mp4",
+            "m4a" => "audio/mp4",
             "aac" => "audio/aac",
             "opus" => "audio/opus",
             "webm" => "audio/webm",

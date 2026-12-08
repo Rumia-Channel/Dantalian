@@ -416,7 +416,7 @@ async function runTrackAudioUpload(editType, parentId, trackId, file, operationT
         ? `/api/cds/${parentId}/tracks/${trackId}/audio`
         : `/api/books/${parentId}/tracks/${trackId}/audio`;
     try {
-        // 音声専用の入力なので、拡張子が `.mp4`/`.m4a` でも音声として送る
+        // 音声専用の入力なので、拡張子が `.m4a` でも音声として送る
         // (ブラウザの MIME 申告は環境依存で `video/mp4` になることがある)。
         const res = await uploadFileWithChunks(url, "audio", file, "audio");
         if (res.ok) {

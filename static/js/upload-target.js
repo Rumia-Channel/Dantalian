@@ -80,7 +80,6 @@ const UPLOAD_EXTENSION_CONTENT_TYPES = {
     flac: "audio/flac",
     ogg: "audio/ogg",
     m4a: "audio/mp4",
-    mp4: "audio/mp4",
     aac: "audio/aac",
     opus: "audio/ogg",
     webm: "audio/webm",
@@ -98,10 +97,10 @@ function uploadTargetContentType(fileName, reportedType) {
 }
 
 // Worker が許可する用途。音声は `audio`、EPUB は `epub`。拡張子だけでは
-// 決まらない (`.mp4` は動画にも音声にもなる) ため、`audioOnly` の文脈
+// 決まらない (`.m4a` は動画にも音声にもなる) ため、`audioOnly` の文脈
 // (音声トラックのアップロード) では再生できる拡張子を音声として扱う。
-// wma は symphonia にデコーダがなく全バックエンドで処理できないため対象外。
-const UPLOAD_AUDIO_EXTENSIONS = ["mp3", "wav", "flac", "ogg", "m4a", "mp4", "aac", "opus", "webm"];
+// wma は symphonia にデコーダがなく、mp4 は動画コンテナのため対象外。
+const UPLOAD_AUDIO_EXTENSIONS = ["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus", "webm"];
 
 function uploadTargetPickUploadKind(fileName, reportedType, options = {}) {
     const name = String(fileName ?? "");
@@ -109,7 +108,7 @@ function uploadTargetPickUploadKind(fileName, reportedType, options = {}) {
     const extension = dot >= 0 ? name.slice(dot + 1).toLowerCase() : "";
     const type = String(reportedType ?? "").toLowerCase();
     const isAudio = type.startsWith("audio/") || UPLOAD_AUDIO_EXTENSIONS.includes(extension);
-    // `.mp4`/`.m4a` は動画にもなる。音声専用の入力では音声として送る。
+    // `.m4a` は動画にもなる。音声専用の入力では音声として送る。
     if (options.audioOnly && UPLOAD_AUDIO_EXTENSIONS.includes(extension)) return "audio";
     return isAudio ? "audio" : "epub";
 }

@@ -37,7 +37,7 @@ mod save_uploaded_audio {
             .filter(|s| {
                 matches!(
                     s.as_str(),
-                    "mp3" | "wav" | "flac" | "ogg" | "m4a" | "mp4" | "aac" | "opus" | "webm"
+                    "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus" | "webm"
                 )
             })
             .ok_or_else(|| format!("Unsupported audio extension: {}", original_name))
