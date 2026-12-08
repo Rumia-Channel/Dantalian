@@ -1,6 +1,6 @@
 [package]
 name = "dantalian-worker"
-version = "0.5.0"
+version = "0.5.1"
 license = "BSD-2-Clause"
 edition = "2024"
 
