@@ -758,7 +758,7 @@ pub async fn put_cd_track_metadata(
     State(state): State<AppState>,
     Path((cd_id, track_id)): Path<(i64, i64)>,
     Json(body): Json<serde_json::Value>,
-) -> Result<Json<String>, StatusCode> {
+) -> Result<StatusCode, StatusCode> {
     super::track_access::patch_metadata(&state, TrackParent::Cd(cd_id), track_id, body).await
 }
 
@@ -793,7 +793,7 @@ pub async fn put_cd_metadata(
     State(state): State<AppState>,
     Path(cd_id): Path<i64>,
     Json(body): Json<serde_json::Value>,
-) -> Result<Json<String>, StatusCode> {
+) -> Result<StatusCode, StatusCode> {
     // The album-info edit form only sends {year,genre,composer,isrc}; preserve the
     // extracted cover art and album ReplayGain that the request never carries.
     let db = state.db.clone();
@@ -819,7 +819,7 @@ pub async fn put_cd_metadata(
     let join_result =
         tokio::task::spawn_blocking(move || db.upsert_cd_metadata(cd_id, &merged)).await;
     match join_result {
-        Ok(Ok(())) => Ok(Json("ok".into())),
+        Ok(Ok(())) => Ok(StatusCode::NO_CONTENT),
         Ok(Err(e)) => {
             tracing::error!(cd_id, "cd_metadata upsert failed: {}", e);
             Err(StatusCode::INTERNAL_SERVER_ERROR)

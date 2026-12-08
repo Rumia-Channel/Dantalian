@@ -6,8 +6,8 @@ Dantalian における電子書籍リーダー [Bibi](https://github.com/Rumia-C
 
 ## 1. 対象バージョンと役割分担
 
-- **Bibi バージョン**: **2.3.7**（リポジトリ・commit・`bun.lock` / `LICENSE` の SHA-256・`sourceDateEpoch`・Node/Bun バージョンの正本は [`bibi.lock.json`](../bibi.lock.json)）
-- **連携 API**: `schemaVersion: 1` の位置 API およびホスト限定シリーズ間ナビゲーション API（[Bibi 日本語仕様書](https://github.com/Rumia-Channel/bibi/blob/v2.3.7/HOST_SERIES_NAVIGATION_ja.md)）
+- **Bibi バージョン**: **2.3.8**（リポジトリ・commit・`bun.lock` / `LICENSE` の SHA-256・`sourceDateEpoch`・Node/Bun バージョンの正本は [`bibi.lock.json`](../bibi.lock.json)）
+- **連携 API**: `schemaVersion: 1` の位置 API およびホスト限定シリーズ間ナビゲーション API（[Bibi 日本語仕様書](https://github.com/Rumia-Channel/bibi/blob/v2.3.8/HOST_SERIES_NAVIGATION_ja.md)）
 - **対応フォーマット**: EPUB・PDF・画像 ZIP（PNG / JPEG / GIF / WebP / AVIF / BMP を自然順・サブフォルダ順で描画）
 
 | コンポーネント | 責務 |
@@ -27,7 +27,7 @@ Dantalian における電子書籍リーダー [Bibi](https://github.com/Rumia-C
 # 1. 固定リファレンスをクリーンに取得・ビルド
 git clone --config core.autocrlf=false https://github.com/Rumia-Channel/bibi.git .tmp/bibi-source
 cd .tmp/bibi-source
-git checkout --detach v2.3.7
+git checkout --detach v2.3.8
 bun install --frozen-lockfile
 bun test
 bun run build
@@ -52,7 +52,7 @@ node scripts/import_bibi.mjs --verify
   - ホスト専用エントリページ `dantalian.html`（キャッシュ・読書設定・narou 拡張を読み込み、preset `dantalian` を固定）
 - **CI パイプライン**: [`.github/workflows/build.yml`](../.github/workflows/build.yml) の `bibi` ジョブが成果物（`bibi-reader`）を 1 度だけビルドし、Native / Worker の各ジョブが同一成果物を検証して組み込みます。
 - **Linux 環境での縦書きフォント**: 縦書き漢字の送りが崩れないよう、Linux ブラウザ検証時は `fonts-noto-cjk` 等を導入します（`scripts/install_ci_fonts.mjs`）。
-- **WebKit の検証環境**: Bibi 2.3.7 の `test:browser` は iPad PWA 回帰を WebKit で実行します。Chromium だけでなく WebKit と OS 依存パッケージもインストールします。
+- **WebKit の検証環境**: Bibi 2.3.8 の `test:browser` は iPad PWA 回帰を WebKit で実行します。Chromium だけでなく WebKit と OS 依存パッケージもインストールします。
 
 ### `bibi.lock.json` 更新時の注意
 

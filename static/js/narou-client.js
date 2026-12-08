@@ -199,8 +199,18 @@
     // メンバー (設定 1 行) に対応するクエリパラメータ。`tag` は繰り返しで
     // AND、`|` 区切りで OR、`not_tag` は完全一致の除外 (narou.rs 0.6.14
     // 以降)。URL のどのパラメータへ落ちるかをテストできるよう純粋関数にする。
-    function memberParams(member, globalExclusions) {
-        const params = [["limit", "all"]];
+    // 一覧は `limit=all` の一括取得ではなくページングで読む。全件を 1 応答で
+    // 返すと narou.rs (Workers) 側の 1 isolate のメモリ・CPU 上限を超えて 503 に
+    // なるため、SQL の LIMIT/OFFSET に乗る bounded な応答へ分割する。既定の
+    // 並び順は ID 昇順で一意なので、オフセットページングでも重複・欠落しない。
+    const PAGE_SIZE = 1000;
+    function memberParams(member, globalExclusions, page) {
+        const params = [];
+        if (page) {
+            params.push(["limit", String(page.limit)], ["offset", String(page.offset)]);
+        } else {
+            params.push(["limit", "all"]);
+        }
         for (const group of member.groups) {
             params.push(["tag", group.join("|")]);
         }
@@ -218,9 +228,24 @@
     // 古い narou.rs は `|` 入りの完全一致や未知の not_tag を正しく扱えない
     // ため、受け取った行はクライアント側でも完全一致で再検証して過不足を防ぐ。
     async function fetchMemberNovels(connection, member, globalExclusions) {
-        const payload = await readJson(connection, "/novels", memberParams(member, globalExclusions));
-        if (!Array.isArray(payload.data)) throw new Error("小説一覧の応答が不正です。");
-        return payload.data.filter((novel) => matchesMember(novel, member, globalExclusions));
+        const novels = [];
+        let offset = 0;
+        let filtered = Infinity;
+        for (;;) {
+            const payload = await readJson(
+                connection,
+                "/novels",
+                memberParams(member, globalExclusions, { limit: PAGE_SIZE, offset }),
+            );
+            if (!Array.isArray(payload.data)) throw new Error("小説一覧の応答が不正です。");
+            novels.push(...payload.data);
+            if (typeof payload.records_filtered === "number" && Number.isFinite(payload.records_filtered)) {
+                filtered = Math.max(0, payload.records_filtered);
+            }
+            offset += payload.data.length;
+            if (payload.data.length < PAGE_SIZE || offset >= filtered) break;
+        }
+        return novels.filter((novel) => matchesMember(novel, member, globalExclusions));
     }
 
     // 完全一致の再検証。サーバーが返した行だけに適用する。

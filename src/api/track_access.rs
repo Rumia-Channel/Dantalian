@@ -79,14 +79,15 @@ pub(crate) async fn patch_metadata(
     parent: TrackParent,
     track_id: i64,
     body: serde_json::Value,
-) -> Result<axum::Json<String>, StatusCode> {
+) -> Result<StatusCode, StatusCode> {
     require_track(state, parent, track_id).await?;
     let db = state.db.clone();
     tokio::task::spawn_blocking(move || db.patch_track_metadata(track_id, body))
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .map_err(|error| crate::api::error::status_for_error(&error))?;
-    Ok(axum::Json("ok".into()))
+    // Worker と同じく空応答 204 を返す (クライアントは status だけを見る)。
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]

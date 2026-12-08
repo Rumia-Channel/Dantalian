@@ -616,7 +616,18 @@ async function submitManualCd(e) {
         series_number: parseInt(document.querySelector("input[name=cd_series_number]")?.value, 10) || null,
         grand_series_id: manualGrandSeriesSelect ? manualGrandSeriesSelect.getValue() : null,
         author_ids: manualAuthorIds.slice(),
-        tracks: manualCdTracks.map((track) => ({ ...track })),
+        tracks: manualCdTracks.map((track) => {
+            const copy = { ...track };
+            // バックエンドは track_number (i64) と title (String) を必須とする。
+            // 入力を空に戻すと null になるため、送信時にディスク内位置番号・空文字へ倒す。
+            if (copy.track_number == null) {
+                const disc = Number(copy.disc_number) || 1;
+                copy.track_number =
+                    manualCdTracks.filter((entry) => (Number(entry.disc_number) || 1) === disc).indexOf(track) + 1;
+            }
+            if (copy.title == null) copy.title = "";
+            return copy;
+        }),
         metadata: {
             composer: document.querySelector("input[name=cd_meta_composer]")?.value?.trim() || null,
             genre: document.querySelector("input[name=cd_meta_genre]")?.value?.trim() || null,

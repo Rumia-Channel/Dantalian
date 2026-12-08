@@ -154,7 +154,7 @@ impl Db {
                     encoder, comment, lyrics, cover_mime, cover_data,
                     replay_gain_track_gain_db, replay_gain_track_peak,
                     replay_gain_album_gain_db, replay_gain_album_peak,
-                    file_type, raw_size_bytes
+                    file_type, raw_size_bytes, custom_json
              FROM track_metadata WHERE track_id = ?1",
         )?;
         let mut rows = stmt.query(params![track_id])?;
@@ -178,6 +178,11 @@ impl Db {
                 replay_gain_album_peak: r.get(13)?,
                 file_type: r.get(14)?,
                 raw_size_bytes: r.get(15)?,
+                custom: r
+                    .get::<_, Option<String>>(16)?
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                    .and_then(|value| value.as_object().cloned())
+                    .unwrap_or_default(),
                 ..Default::default()
             },
             None => {

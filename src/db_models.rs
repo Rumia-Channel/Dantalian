@@ -393,6 +393,12 @@ pub struct TrackMetadataResponse {
 
     pub artists: Vec<BookAuthor>,
     pub album_artists: Vec<BookAuthor>,
+
+    /// ブラウザスキャン由来の拡張メタデータ (duration_seconds, sample_rate,
+    /// channels, bitrate_kbps, tags)。track_metadata.custom_json に保持し、
+    /// レスポンスではフラットに展開する (worker と同じ形)。
+    #[serde(flatten)]
+    pub custom: serde_json::Map<String, serde_json::Value>,
 }
 
 /// CD 配下の全トラックの track_metadata から得たアルバムレベルタグの合意値。

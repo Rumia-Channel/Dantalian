@@ -24,7 +24,7 @@ impl Db {
         let conn = self.0.lock();
         let mut sql = String::from(
             "SELECT t.id, t.cd_id, t.book_id, t.title,
-                    COALESCE(tm.artist, cdm.artist, cds.artist) AS artist,
+                    COALESCE(tm.artist, cds.artist) AS artist,
                     COALESCE(tm.album,  cds.title)               AS album,
                     COALESCE(tm.year,   cdm.year)                AS year,
                     COALESCE(tm.track_number, t.track_number)     AS track_number,
@@ -37,9 +37,8 @@ impl Db {
         );
         let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
         if let Some(a) = artist {
-            sql.push_str(" AND (tm.artist LIKE ? OR cdm.artist LIKE ? OR cds.artist LIKE ?)");
+            sql.push_str(" AND (tm.artist LIKE ? OR cds.artist LIKE ?)");
             let pat = format!("%{}%", a);
-            params_vec.push(Box::new(pat.clone()));
             params_vec.push(Box::new(pat.clone()));
             params_vec.push(Box::new(pat));
         }
@@ -54,7 +53,7 @@ impl Db {
             params_vec.push(Box::new(y));
             params_vec.push(Box::new(y));
         }
-        sql.push_str(" ORDER BY year DESC, title LIMIT ?");
+        sql.push_str(" ORDER BY year DESC, t.title LIMIT ?");
         params_vec.push(Box::new(limit));
 
         let mut stmt = conn.prepare(&sql)?;

@@ -684,6 +684,7 @@ pub(crate) async fn register_dlsite(
 
 const CD_MUTABLE_COLUMNS: &[&str] = &[
     "jan",
+    "description",
     "title",
     "artist",
     "publisher",
