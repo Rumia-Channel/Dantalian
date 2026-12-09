@@ -53,9 +53,6 @@ function novelRow(id, tags) {
   };
 }
 
-// vm 境界を跨ぐ配列はプロトタイプが違うため JSON 文字列で比較する。
-const asJson = (pairs) => pairs.map((pair) => JSON.stringify(pair));
-
 const CONNECTION = {
   configured: true,
   source: "https://narou.example.com",
@@ -64,9 +61,9 @@ const CONNECTION = {
   use_favorites: false,
 };
 
-function connectionHandler(novelsHandler) {
+function connectionHandler(novelsHandler, connection = CONNECTION) {
   return (url) => {
-    if (url === "/api/narou/connection") return { status: 200, body: CONNECTION };
+    if (url === "/api/narou/connection") return { status: 200, body: connection };
     return novelsHandler(url);
   };
 }
@@ -84,53 +81,55 @@ function novelsResponse(rows, filtered) {
   };
 }
 
-test("memberParams defaults to limit=all and emits paged parameters on demand", () => {
-  const { client } = loadClient(() => ({ status: 200, body: {} }));
-  const member = { groups: [["sf", "fantasy"], ["romance"]], notTags: ["r15"] };
-  const plain = client.memberParams(member, ["global"]);
-  assert.equal(JSON.stringify(plain[0]), JSON.stringify(["limit", "all"]));
-  assert.equal(
-    JSON.stringify(asJson(plain.filter(([key]) => key === "tag"))),
-    JSON.stringify([
-      ["tag", "sf|fantasy"],
-      ["tag", "romance"],
-    ].map((pair) => JSON.stringify(pair))),
-  );
-  assert.equal(
-    JSON.stringify(asJson(plain.filter(([key]) => key === "not_tag"))),
-    JSON.stringify([JSON.stringify(["not_tag", "r15|global"])]),
-  );
-
-  const paged = client.memberParams(member, [], { limit: 1000, offset: 2000 });
-  assert.equal(JSON.stringify(paged[0]), JSON.stringify(["limit", "1000"]));
-  assert.equal(JSON.stringify(paged[1]), JSON.stringify(["offset", "2000"]));
-  assert.equal(paged.filter(([key]) => key === "limit").length, 1, "exactly one limit parameter");
-});
-
-test("catalogue fetch paginates large members instead of using limit=all", async () => {
-  const firstPage = Array.from({ length: 1000 }, (_, index) => novelRow(index + 1, ["sf"]));
-  const secondPage = Array.from({ length: 300 }, (_, index) => novelRow(index + 1001, ["sf"]));
+test("every catalogue page is bounded and filtered by tags in the API request", async () => {
+  const rows = Array.from({ length: 100 }, (_, index) => novelRow(index + 1, ["fantasy", "恋愛"]));
   const { client, requests } = loadClient(
     connectionHandler((url) => {
-      const parsed = new URL(url);
-      const offset = Number(parsed.searchParams.get("offset") || 0);
-      assert.equal(parsed.searchParams.get("limit"), "1000", "bounded limit on every page");
-      return novelsResponse(offset === 0 ? firstPage : secondPage, 1300);
-    }),
+      const { pathname, searchParams } = new URL(url);
+      assert.equal(pathname, "/api/read/v1/novels");
+      assert.deepEqual(searchParams.getAll("limit"), ["50"]);
+      assert.deepEqual(searchParams.getAll("tag"), ["sf|fantasy", "恋愛"]);
+      assert.deepEqual(searchParams.getAll("not_tag"), ["r15|global"]);
+      const offset = Number(searchParams.get("offset"));
+      return novelsResponse(rows.slice(offset, offset + 50), rows.length);
+    }, { ...CONNECTION, tags: ["sf|fantasy 恋愛 -r15", "-global"] }),
   );
 
   const result = await client.loadCatalogue();
   assert.equal(result.state, "ready");
-  assert.equal(result.items.length, 1300);
+  assert.deepEqual(Array.from(result.items, (item) => item.narou_id), rows.map(({ id }) => id));
 
   const novelRequests = requests.filter(({ url }) => url.includes("/novels"));
-  assert.equal(novelRequests.length, 2, "two pages for 1300 rows");
   const offsets = novelRequests.map(({ url }) => new URL(url).searchParams.get("offset"));
-  assert.deepEqual(offsets, ["0", "1000"]);
-  for (const { url } of novelRequests) {
-    assert.equal(new URL(url).searchParams.get("limit"), "1000");
-    assert.ok(!url.includes("limit=all"), "never requests the unbounded response");
-  }
+  assert.deepEqual(offsets, ["0", "50"]);
+});
+
+test("favourite tags are sent to the list endpoint rather than filtering an unfiltered list", async () => {
+  const { client, requests } = loadClient(
+    connectionHandler((url) => {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname === "/api/read/v1/favorite-tags") {
+        return { status: 200, body: { success: true, tags: ["お気に入り"] } };
+      }
+      assert.equal(pathname, "/api/read/v1/novels");
+      assert.deepEqual(searchParams.getAll("tag"), ["お気に入り"]);
+      assert.equal(searchParams.get("not_tag"), "global");
+      return novelsResponse([novelRow(1, ["お気に入り"])], 1);
+    }, { ...CONNECTION, tags: ["-global"], use_favorites: true }),
+  );
+  const result = await client.loadCatalogue();
+  assert.equal(result.items[0].narou_id, 1);
+  assert.equal(requests.filter(({ url }) => url.includes("/novels")).length, 1);
+});
+
+test("exclusions alone do not trigger an unfiltered list request", async () => {
+  const { client } = loadClient(
+    connectionHandler((url) => assert.fail(`Unexpected request: ${url}`), {
+      ...CONNECTION,
+      tags: ["-global"],
+    }),
+  );
+  assert.equal((await client.loadCatalogue()).items.length, 0);
 });
 
 test("catalogue fetch stops after a short page even without a trustworthy count", async () => {
@@ -147,18 +146,21 @@ test("catalogue fetch stops after a short page even without a trustworthy count"
 });
 
 test("rows failing exact revalidation are dropped across all pages", async () => {
-  const firstPage = Array.from({ length: 1000 }, (_, index) => novelRow(index + 1, ["sf"]));
-  firstPage[0] = novelRow(9999, ["other"]); // server-side mismatch must be revalidated away
-  const secondPage = [novelRow(1001, ["sf"])];
+  const firstPage = Array.from({ length: 50 }, (_, index) => novelRow(index + 1, ["sf"]));
+  firstPage[0] = novelRow(1, ["other"]); // server-side mismatch must be revalidated away
+  const secondPage = [novelRow(51, ["sf"])];
   const { client } = loadClient(
     connectionHandler((url) => {
       const offset = Number(new URL(url).searchParams.get("offset") || 0);
-      return novelsResponse(offset === 0 ? firstPage : secondPage, 1001);
+      if (offset === 0) return novelsResponse(firstPage, 51);
+      assert.equal(offset, 50, "offset advances by the number of rows returned by the server");
+      return novelsResponse(secondPage, 51);
     }),
   );
   const result = await client.loadCatalogue();
-  assert.equal(result.items.length, 1000);
-  assert.ok(!result.items.some((item) => item.narou_id === 9999), "mismatched row excluded");
+  assert.equal(result.items.length, 50);
+  assert.equal(result.items[0].narou_id, 2);
+  assert.equal(result.items.at(-1).narou_id, 51);
 });
 
 test("malformed list responses reject the catalogue load", async () => {
