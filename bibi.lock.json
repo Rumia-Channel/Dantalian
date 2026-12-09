@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "repository": "https://github.com/Rumia-Channel/bibi.git",
-  "version": "2.3.8",
-  "commit": "540b4fe71daa24e6253250ea5dbd0e41704d5c93",
-  "lockSha256": "fec352f9abf04a542e4d7dee49bbb88fe65397320ad7dbb04122d3609b175098",
+  "version": "2.4.0",
+  "commit": "e87e36b84f5098581b25cabbf3d22fcd10a2d915",
+  "lockSha256": "b7f9ef39a3502300e68600dfc23bc65a39d70fffa20a2e9a8878be24e15a50e6",
   "licenseSha256": "7932d3471f99ce4214e0fca0147d93f96c60e97b079f0e775a7709f637833ff4",
-  "sourceDateEpoch": 1796620421,
+  "sourceDateEpoch": 1796713693,
   "toolchain": {
-    "node": "24.22.2",
-    "bun": "1.4.2"
+    "node": "26.14.0",
+    "bun": "1.4.5"
   }
 }
