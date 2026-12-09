@@ -5,9 +5,10 @@ import { join } from 'node:path';
 export const manifestName = 'build-manifest.json';
 export const importManifestName = 'import-manifest.json';
 export const requiredAssets = [
-    'index.html', 'and/jo.js', 'presets/default.js',
+    'index.html', 'and/jo.js', 'and/managed-host.mjs', 'presets/default.js',
+    'info/MANAGED_EMBEDDED_HOST_ja.md',
     'resources/scripts/bibi.js', 'resources/scripts/bibi.wand.js', 'resources/styles/bibi.css',
-    'wardrobe/everyday/bibi.dress.css', 'extensions/sanitizer.js',
+    'wardrobe/everyday/bibi.dress.css', 'extensions/sanitizer.js', 'extensions/zine.js',
     'extensions/extractor/at-once.js', 'extensions/extractor/on-the-fly.js',
     'extensions/extractor/on-the-fly.worker.js',
     'extensions/extractor/on-the-fly.bibi-zip-loader.worker.js',
