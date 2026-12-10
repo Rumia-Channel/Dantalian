@@ -178,14 +178,19 @@ async function cacheFirst(request, cacheName) {
 }
 
 // network-first: 成功したらキャッシュを更新し、失敗したらキャッシュから返す。
-async function networkFirst(request, cacheName) {
+// matchOptions (例: { ignoreSearch: true }) はオフライン時のフォールバック検索にだけ
+// 使う。まず完全一致を試し、見つからなければ検索条件つきで探す。
+async function networkFirst(request, cacheName, matchOptions) {
     const cache = await caches.open(cacheName);
     try {
         const response = await fetch(request);
         if (response.ok) await putWithCachedAt(cache, request, response);
         return response;
     } catch {
-        return (await cache.match(request)) || offlineResponse();
+        const exact = await cache.match(request);
+        if (exact) return exact;
+        const relaxed = matchOptions ? await cache.match(request, matchOptions) : null;
+        return relaxed || offlineResponse();
     }
 }
 
@@ -255,17 +260,36 @@ async function handleVersionedAsset(event, request, requestedVersion) {
     return cacheFirst(request, READER_CACHE);
 }
 
+// html 本文から "?v=" つき同一 Origin のバージョン資産を集める。
+// "/" (SPA) と "/reader" (読書ランチャー) の両方に使う。
+function collectShellAssetUrls(html, urls) {
+    for (const [, value] of html.matchAll(/"(\/[^"\s]+\?v=[^"\s]+)"/g)) {
+        const url = new URL(value, self.location.origin);
+        if (url.origin === self.location.origin && isVersionedStaticAsset(url)
+            && url.searchParams.get("v") === SW_VERSION) urls.add(url.href);
+    }
+}
+
 self.addEventListener("install", (event) => {
     event.waitUntil((async () => {
         const shell = await fetch("/", { cache: "reload" });
         if (!isAssetVersion(shell, SW_VERSION)) throw new Error("App Shell version mismatch");
         const html = await shell.clone().text();
         const urls = new Set();
-        for (const [, value] of html.matchAll(/"(\/[^"\s]+\?v=[^"\s]+)"/g)) {
-            const url = new URL(value, self.location.origin);
-            if (url.origin === self.location.origin && isVersionedStaticAsset(url)
-                && url.searchParams.get("v") === SW_VERSION) urls.add(url.href);
+        collectShellAssetUrls(html, urls);
+        // 読書ランチャーの html からも資産を集める。auth.js / reader-launch.js / reader.js
+        // は "/" には現れないため、ここを外すと App Shell 更新直後の完全オフラインで
+        // 読書ページが開けなくなる。html 本体の保存は activate で行う (install で
+        // 書いても activate の世代メタ初期化で消されてしまう)。取得失敗では
+        // インストールを壊さず、資産抽出だけ諦める。
+        let readerHtml = null;
+        try {
+            const fetched = await fetch("/reader", { cache: "reload" });
+            if (fetched.ok) readerHtml = await fetched.text();
+        } catch {
+            readerHtml = null;
         }
+        if (readerHtml) collectShellAssetUrls(readerHtml, urls);
         const cache = await caches.open(SHELL_CACHE);
         await Promise.all(Array.from(urls, async (url) => {
             const asset = await fetch(url, { cache: "reload" });
@@ -335,6 +359,22 @@ self.addEventListener("activate", (event) => {
             }));
         }
         await syncReaderCacheGeneration();
+        // 読書ランチャーの html をリーダーキャッシュへ。世代メタの初期化でキャッシュが
+        // 作り直されるため install ではなくここで書く (/reader と /reader/ はパスが
+        // 別扱いなので両方のキーに置く)。失敗しても activate は壊さない。
+        try {
+            const readerDoc = await fetch("/reader", { cache: "reload" });
+            if (readerDoc.ok) {
+                const readerCache = await caches.open(READER_CACHE);
+                const readerUrl = new URL("/reader", self.location.origin).href;
+                // put は body を消費するため、2 キー分は事前に clone しておく。
+                const readerDocForSlash = readerDoc.clone();
+                await readerCache.put(readerUrl, readerDoc);
+                await readerCache.put(`${readerUrl}/`, readerDocForSlash);
+            }
+        } catch {
+            // オフライン等では諦め、次のオンラインアクセス時のキャッシュに委ねる。
+        }
         await self.clients.claim();
     })());
 });
@@ -360,13 +400,15 @@ self.addEventListener("fetch", (event) => {
 
     // Bibi スタンドアロンページ: network-first (成功でキャッシュ更新、失敗でキャッシュ)。
     if (url.pathname === BIBI_HOST_PAGE) {
-        event.respondWith(networkFirst(request, READER_CACHE));
+        // 起動 URL は書籍ごとにクエリが異なるため、オフライン時はクエリを無視して探す。
+        event.respondWith(networkFirst(request, READER_CACHE, { ignoreSearch: true }));
         return;
     }
 
     // 読書ページ本体へのナビゲーション: network-first (SPA ナビゲーションと同じ構造)。
+    // こちらも book= などのクエリを無視してフォールバックする。
     if (request.mode === "navigate" && READER_NAV_PATHS.has(url.pathname)) {
-        event.respondWith(networkFirst(request, READER_CACHE));
+        event.respondWith(networkFirst(request, READER_CACHE, { ignoreSearch: true }));
         return;
     }
 

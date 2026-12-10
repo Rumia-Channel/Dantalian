@@ -50,8 +50,26 @@ function loadServiceWorker({ network = () => new Response("ok"), clients = new M
           headers: [...response.headers],
         });
       },
-      async match(request) {
-        const entry = entries.get(keyOf(request));
+      async match(request, options) {
+        let key = keyOf(request);
+        if (!entries.has(key) && options && options.ignoreSearch) {
+          // ignoreSearch: パスのみ一致するエントリを探す (クエリは無視)。
+          let pathname = null;
+          try {
+            pathname = new URL(key).pathname;
+          } catch {}
+          if (pathname) {
+            for (const candidate of entries.keys()) {
+              try {
+                if (new URL(candidate).pathname === pathname) {
+                  key = candidate;
+                  break;
+                }
+              } catch {}
+            }
+          }
+        }
+        const entry = entries.get(key);
         if (!entry) return undefined;
         return new Response(entry.body, {
           status: entry.status,
@@ -211,9 +229,11 @@ test("dantalian.html is network-first and falls back to the cache", async () => 
   assert.equal(second.responded, true);
   assert.equal(await (await second.responsePromise).text(), `<!doctype html>host entry ${url}`);
 
-  // 一度もキャッシュしていない URL はオフラインで 503。
+  // 起動 URL は書籍ごとにクエリが変わるが html は同一なので、
+  // キャッシュ済みならクエリが違ってもオフラインで開ける。
   const fresh = await fireFetch(sw, { url: `${url}?book=9`, mode: "navigate" });
-  assert.equal((await fresh.responsePromise).status, 503);
+  assert.equal((await fresh.responsePromise).status, 200, "cross-query offline fallback");
+  assert.equal(await (await fresh.responsePromise).text(), `<!doctype html>host entry ${url}`);
 });
 
 test("/reader navigation is network-first with a cache fallback", async () => {
@@ -236,7 +256,12 @@ test("/reader navigation is network-first with a cache fallback", async () => {
   assert.equal(second.responded, true);
   assert.equal(await (await second.responsePromise).text(), `<html>reader ${url}`);
 
-  // 末尾スラッシュ無しも同じ扱い。未キャッシュ + オフラインは 503。
+  // クエリが違っても同じパスならオフライン時はキャッシュした html で開ける
+  // (html は書籍ごとに同一で、book= はクライアント側で処理される)。
+  const otherBook = await fireFetch(sw, { url: `${ORIGIN}/reader/?narou=2`, mode: "navigate" });
+  assert.equal((await otherBook.responsePromise).status, 200, "cross-query offline fallback");
+
+  // 末尾スラッシュ無しは別パス。未キャッシュ + オフラインは 503。
   const bare = await fireFetch(sw, { url: `${ORIGIN}/reader`, mode: "navigate" });
   assert.equal((await bare.responsePromise).status, 503);
 });
@@ -333,7 +358,12 @@ test("activate wipes the reader cache when the version differs", async () => {
   await fireActivate(sw);
 
   const fresh = await sw.sandbox.caches.open(READER_CACHE);
-  assert.deepEqual(await fresh.keys(), [READER_META_URL]);
+  const keys = await fresh.keys();
+  // 前世代の資産は消えるが、世代メタの初期化「後」に読書ランチャーの html が
+  // 入り直す (install で書くとこの wipe に消されるため activate で書く設計)。
+  assert.ok(!keys.includes(`${ORIGIN}/vendor/bibi/resources/scripts/bibi.js`), "stale assets are wiped");
+  assert.ok(keys.includes(`${ORIGIN}/reader`), "the reader html is refilled after the wipe");
+  assert.ok(keys.includes(`${ORIGIN}/reader/`));
   assert.equal(await (await fresh.match(READER_META_URL)).text(), "ASSET_VERSION");
 });
 
@@ -342,7 +372,9 @@ test("activate initializes or keeps the reader cache version meta", async () => 
   const empty = loadServiceWorker({ network: () => new Response("asset") });
   await fireActivate(empty);
   const emptyCache = await empty.sandbox.caches.open(READER_CACHE);
-  assert.deepEqual(await emptyCache.keys(), [READER_META_URL]);
+  const emptyKeys = await emptyCache.keys();
+  assert.ok(emptyKeys.includes(READER_META_URL));
+  assert.ok(emptyKeys.includes(`${ORIGIN}/reader`), "activate fills the reader html");
   assert.equal(await (await emptyCache.match(READER_META_URL)).text(), "ASSET_VERSION");
 
   // バージョンが一致していれば資産を保持する。
@@ -352,7 +384,8 @@ test("activate initializes or keeps the reader cache version meta", async () => 
   await keptCache.put(`${ORIGIN}/vendor/bibi/resources/scripts/bibi.js`, new Response("asset"));
   await fireActivate(kept);
   const keptAfter = await kept.sandbox.caches.open(READER_CACHE);
-  assert.equal((await keptAfter.keys()).length, 2);
+  // メタ + bibi.js + 読書ランチャー html (2 キー) が残る。
+  assert.equal((await keptAfter.keys()).length, 4);
 });
 
 test("cached entries are stored with the cached-at header", async () => {
@@ -409,6 +442,14 @@ test("install precaches the shell html, its assets and the SPA's lazy assets", a
           { "X-Dantalian-Asset-Version": VERSION },
         );
       }
+      if (url === "/reader" || url === `${ORIGIN}/reader`) {
+        return basicResponse(
+          `<!doctype html><script src="/js/auth.js?v=${VERSION}"></script>`
+            + `<script src="/js/reader-launch.js?v=${VERSION}"></script>`
+            + `<script src="/js/reader.js?v=${VERSION}"></script>`,
+          { "X-Dantalian-Asset-Version": VERSION },
+        );
+      }
       return basicResponse(`asset ${url}`, { "X-Dantalian-Asset-Version": VERSION });
     },
   });
@@ -434,4 +475,19 @@ test("install precaches the shell html, its assets and the SPA's lazy assets", a
   // 失敗・バージョン不一致の遅延資産はキャッシュに入れず、インストールも壊さない。
   assert.ok(!keys.includes(`${ORIGIN}/js/settings-manage.js?v=${VERSION}`));
   assert.ok(!keys.includes(`${ORIGIN}/js/series.js?v=${VERSION}`));
+  // "/reader" の html にだけ現れる読書ランチャー系も install 時に先読みされる。
+  assert.ok(keys.includes(`${ORIGIN}/js/auth.js?v=${VERSION}`), "auth.js must be precached");
+  assert.ok(keys.includes(`${ORIGIN}/js/reader-launch.js?v=${VERSION}`));
+  assert.ok(keys.includes(`${ORIGIN}/js/reader.js?v=${VERSION}`));
+
+  // html 本体は install ではなく activate (世代メタ初期化の後) でリーダーキャッシュへ入る。
+  const readerCache = sw.stores.get(READER_CACHE);
+  assert.ok(!readerCache || !(await readerCache.keys()).includes(`${ORIGIN}/reader`),
+    "install must not write the reader html (activate would wipe it)");
+  await fireActivate(sw);
+  const filled = sw.stores.get(READER_CACHE);
+  assert.ok(filled, "the reader cache must exist after activate");
+  const readerKeys = await filled.keys();
+  assert.ok(readerKeys.includes(`${ORIGIN}/reader`), "activate precaches the reader html");
+  assert.ok(readerKeys.includes(`${ORIGIN}/reader/`), "the trailing-slash variant is cached too");
 });
