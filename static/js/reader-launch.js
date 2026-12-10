@@ -53,6 +53,7 @@
         fileId: "ファイル指定が正しくありません。",
         noFiles: "この本にはファイルが登録されていません。「書籍情報」からファイルを登録してください。",
         fileNotFound: "指定されたファイルが見つかりません。",
+        bookOffline: "オフラインのため書籍情報を取得できませんでした。オンラインで一度この本を開いてください。",
     };
 
     function resolveOrigin(origin) {
@@ -203,7 +204,14 @@
         if (typeof onBookIdValid === "function") onBookIdValid(bookEditUrl(bookId));
         const fetchImpl = fetcher || (typeof fetch === "function" ? fetch.bind(globalThis) : null);
         if (!fetchImpl) throw new Error(MESSAGES.bookFetchFailed(0));
-        const response = await fetchImpl(bookFetchPath(bookId), { cache: "no-store" });
+        let response;
+        try {
+            response = await fetchImpl(bookFetchPath(bookId), { cache: "no-store" });
+        } catch {
+            // ネットワークに届かないとき (response が得られないとき) は
+            // オフライン用の文言で案内する。HTTP エラーは従来どおり httpError。
+            throw new Error(MESSAGES.bookOffline);
+        }
         if (!response || !response.ok) {
             throw httpError(response ? response.status : 0);
         }

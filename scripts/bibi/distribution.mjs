@@ -16,13 +16,33 @@ export const requiredAssets = [
 ];
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
+// 読書ページのミニプレイヤー用に bibi.js の前へ足す player 一式 (index.html と同じ順序)。
+const hostPlayerScripts = [
+    '/js/player/diagnostics.js', '/js/player/audio-source.js', '/js/player/audio-cache.js',
+    '/js/player/prefetch.js', '/js/player/media-session.js', '/js/player/audiobook-progress.js',
+    '/js/player/engine.js', '/js/player/runtime.js', '/js/player/queue-snapshot.js',
+    '/js/reader-player.js',
+];
+
+// dantalian.html から参照されるホスト側スクリプトとスタイル (拡張は preset 経由で読まれる)。
+// すべて hostReaderVersion の SHA-256 ダイジェスト対象であり、内容が変われば注入 URL の ?v= も変わる。
+// /js/ 配下は immutable 長期キャッシュで配信されるため、注入するスクリプトがダイジェスト対象から
+// 漏れると ?v= が変わらず古い内容が永遠に使われ続ける。注入とダイジェストの逸脱を防ぐため、
+// player 一式は hostPlayerScripts から派生させる。
+export const hostReaderScripts = [
+    'epub-cache.js', 'epub-cache-reader.js', 'epub-cache-bibi.js', 'narou-client.js',
+    'reader-preferences.js', 'reader-preferences-bibi.js',
+    ...hostPlayerScripts.map(path => path.replace(/^\/js\//, '')),
+];
+export const hostReaderStylesheets = ['reader-player.css'];
+
 export async function hostReaderVersion() {
-    const scripts = [
-        'epub-cache.js', 'epub-cache-reader.js', 'epub-cache-bibi.js', 'narou-client.js',
-        'reader-preferences.js', 'reader-preferences-bibi.js',
-    ];
-    const digests = await Promise.all(scripts.map(async name =>
-        `${name}\0${sha256(await readFile(new URL(`../../static/js/${name}`, import.meta.url)))}`));
+    const digests = await Promise.all([
+        ...hostReaderScripts.map(async name =>
+            `${name}\0${sha256(await readFile(new URL(`../../static/js/${name}`, import.meta.url)))}`),
+        ...hostReaderStylesheets.map(async name =>
+            `css/${name}\0${sha256(await readFile(new URL(`../../static/css/${name}`, import.meta.url)))}`),
+    ]);
     return sha256(Buffer.from(digests.join('\n')));
 }
 
@@ -35,9 +55,11 @@ export function renderHostEntry(indexBytes, presetBytes, hostVersion) {
         throw new Error('Bibi entry must have one empty preset, one versioned reader bundle and a host asset digest.');
     }
     return Buffer.from(html.replace(readerScript, (_, version) =>
+        `<link rel="stylesheet" href="/css/reader-player.css?v=${hostVersion}">\n` +
         `<script src="/js/epub-cache.js?v=${hostVersion}"></script>\n` +
         `<script src="/js/narou-client.js?v=${hostVersion}"></script>\n` +
         `<script src="/js/reader-preferences.js?v=${hostVersion}"></script>\n` +
+        hostPlayerScripts.map(path => `<script src="${path}?v=${hostVersion}"></script>`).join('\n') + '\n' +
         `<script id="dantalian-reader-bootstrap" src="/js/epub-cache-reader.js?v=${hostVersion}" data-bibi-source="resources/scripts/bibi.js?v=${version}.${sha256(presetBytes)}.${hostVersion}"></script>`));
 }
 

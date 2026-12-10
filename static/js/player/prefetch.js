@@ -1,7 +1,7 @@
 // 再生キューの先読み。
-// 直近の曲の再生を優先するため、音声本体をダウンロードしない軽量な下ごしらえを段階的に行う。
+// 直近の曲の再生を優先するため、軽量なメタデータ解決と音声本体の Blob URL 化を段階的に行う。
 //   1. 再生可否APIの解決 (音声本体は取得しない)
-//   2. IndexedDB キャッシュ済み音声の Blob URL 化 (最大 maxBlobUrls 件)
+//   2. IndexedDB キャッシュ済み音声、または画面表示中に取得した音声本体の Blob URL 化 (最大 maxBlobUrls 件)
 // キュー・シャッフル・リピート・省データ設定が変わるたびに世代を進め、
 // 古い世代の完了結果は捨てて、漏れた Blob URL は必ず解放する。
 
@@ -19,6 +19,16 @@ function audioPrefetchGlobal(name) {
     if (!AUDIO_PREFETCH_GLOBALS) return null;
     const value = AUDIO_PREFETCH_GLOBALS[name];
     return typeof value === "function" ? value : null;
+}
+
+function audioPrefetchDocumentHidden() {
+    const doc = AUDIO_PREFETCH_GLOBALS && AUDIO_PREFETCH_GLOBALS.document;
+    if (doc) return doc.hidden === true;
+    try {
+        return typeof document !== "undefined" && document.hidden === true;
+    } catch (error) {
+        return false;
+    }
 }
 
 function audioPrefetchPositiveInteger(value, fallback) {
@@ -384,6 +394,20 @@ class AudioPrefetchManager {
         }
         Promise.resolve(pending)
             .catch(() => null)
+            .then((source) => {
+                if (source && source.url) return source;
+                // 画面ロック中に新しいネットワーク取得を始めると iOS では完了しない。
+                // IndexedDB 参照だけは従来どおり行い、本体の取得は visible な間だけに限定する。
+                if (audioPrefetchDocumentHidden()) return null;
+                if (generation !== this._generation || this._blobs.get(record.key) !== record) return null;
+                const fetchPrefetch = audioPrefetchGlobal("fetchAudioPrefetchSource");
+                if (!fetchPrefetch) return null;
+                try {
+                    return Promise.resolve(fetchPrefetch(record.track)).catch(() => null);
+                } catch (error) {
+                    return null;
+                }
+            })
             .then((source) => {
                 if (source && source.url) {
                     this._adoptBlob(record, source, generation);

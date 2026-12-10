@@ -5,6 +5,12 @@
 const NAROU_CATALOGUE_MIN_INTERVAL_MS = 60 * 1000;
 let narouCatalogueLoadedAt = 0;
 
+// オフライン表示のキャッシュ日時 (ローカル時刻の文字列)。
+function formatNarouSavedAt(savedAt) {
+    const date = new Date(savedAt || 0);
+    return Number.isFinite(date.getTime()) ? date.toLocaleString() : "";
+}
+
 async function refreshNarouCatalogue() {
     const status = document.getElementById("narou-catalogue-status");
     const client = window.narouClient;
@@ -13,7 +19,10 @@ async function refreshNarouCatalogue() {
     try {
         const result = await client.loadCatalogueOnce();
         narouCatalogueLoadedAt = Date.now();
-        if (result.state === "disabled") {
+        if (result.state === "offline") {
+            setNarouCatalogueStatus(status,
+                `オフラインのためキャッシュした Web 小説一覧を表示しています（${formatNarouSavedAt(result.savedAt)}）。`);
+        } else if (result.state === "disabled") {
             setNarouCatalogueStatus(status, "");
         } else if (!result.items.length) {
             setNarouCatalogueStatus(status, "対象の Web 小説はありません。");

@@ -12,8 +12,9 @@ test("narou-client.js is a classic script", () => {
 });
 
 // Loads the client with a stubbed fetch. `handler` receives (url, init) and
-// returns { status, body } or throws. Records every requested URL.
-function loadClient(handler) {
+// returns { status, body } or throws. Records every requested URL. `storage`
+// is an optional localStorage stub for the offline snapshots.
+function loadClient(handler, storage) {
   const requests = [];
   const sandbox = {
     console,
@@ -32,6 +33,7 @@ function loadClient(handler) {
     },
     window: {},
   };
+  if (storage) sandbox.localStorage = storage;
   sandbox.window = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(source, sandbox, { filename: "narou-client.js" });
@@ -180,4 +182,155 @@ test("upstream errors propagate with their status", async () => {
       return true;
     },
   );
+});
+
+// --- オフラインフォールバック (localStorage スナップショット) ---
+
+// localStorage 相当のスタブ。dump は JSON にパースした値を返す。
+function memoryStorage() {
+  const map = new Map();
+  return {
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => { map.set(key, String(value)); },
+    removeItem: (key) => { map.delete(key); },
+    dump: (key) => JSON.parse(map.get(key) ?? "null"),
+  };
+}
+
+// 常に失敗する localStorage。
+function failingStorage() {
+  const boom = () => { throw new Error("storage unavailable"); };
+  return { getItem: boom, setItem: boom, removeItem: boom };
+}
+
+function networkErrorHandler() {
+  return () => { throw new TypeError("Failed to fetch"); };
+}
+
+test("a successful catalogue load stores an offline snapshot", async () => {
+  const storage = memoryStorage();
+  const rows = [novelRow(1, ["sf"]), novelRow(2, ["sf"])];
+  const { client } = loadClient(connectionHandler(() => novelsResponse(rows, rows.length)), storage);
+  const result = await client.loadCatalogue();
+  assert.equal(result.state, "ready");
+  const snapshot = storage.dump("dantalian_narou_catalogue_v1");
+  assert.deepEqual(snapshot.items.map(({ narou_id }) => narou_id), [1, 2]);
+  assert.deepEqual(snapshot.tags, ["sf"]);
+  assert.equal(snapshot.connection.source, CONNECTION.source);
+  assert.equal(typeof snapshot.savedAt, "number");
+});
+
+test("the catalogue falls back to the snapshot on a network error", async () => {
+  const storage = memoryStorage();
+  const seeded = loadClient(connectionHandler(() => novelsResponse([novelRow(1, ["sf"])], 1)), storage);
+  await seeded.client.loadCatalogue();
+  const offline = loadClient(networkErrorHandler(), storage);
+  const result = await offline.client.loadCatalogue();
+  assert.equal(result.state, "offline");
+  assert.deepEqual(Array.from(result.items, ({ narou_id }) => narou_id), [1]);
+  assert.deepEqual(Array.from(result.tags), ["sf"]);
+  assert.equal(result.connection.source, CONNECTION.source);
+  assert.ok(result.savedAt > 0);
+  assert.equal(offline.client.state, "offline");
+  assert.equal(offline.client.items.length, 1);
+});
+
+test("auth and HTTP errors never serve the offline snapshot", async () => {
+  const storage = memoryStorage();
+  const seeded = loadClient(connectionHandler(() => novelsResponse([novelRow(1, ["sf"])], 1)), storage);
+  await seeded.client.loadCatalogue();
+  for (const status of [401, 403, 503]) {
+    const { client } = loadClient(
+      connectionHandler(() => ({ status, body: { error: { message: `boom ${status}` } } })),
+      storage,
+    );
+    await assert.rejects(
+      () => client.loadCatalogue(),
+      (error) => {
+        assert.equal(error.status, status, `status for ${status}`);
+        if (status === 401 || status === 403) assert.equal(error.authRequired, true);
+        return true;
+      },
+    );
+  }
+});
+
+test("the novel snapshot keeps at most the 50 most recent entries", async () => {
+  const storage = memoryStorage();
+  const { client } = loadClient(
+    connectionHandler((url) => {
+      const id = Number(/\/novels\/(\d+)$/.exec(new URL(url).pathname)[1]);
+      return { status: 200, body: novelRow(id, ["sf"]) };
+    }),
+    storage,
+  );
+  for (let id = 1; id <= 60; id += 1) {
+    const result = await client.loadNovel(id);
+    assert.equal(result.novel.id, id);
+  }
+  const map = storage.dump("dantalian_narou_novels_v1");
+  assert.equal(Object.keys(map).length, 50);
+  for (let id = 1; id <= 10; id += 1) assert.equal(map[String(id)], undefined, `novel ${id} must be evicted`);
+  for (let id = 11; id <= 60; id += 1) assert.equal(map[String(id)].novel.id, id);
+});
+
+test("loadNovel returns the cached novel with offline: true only for network errors", async () => {
+  const storage = memoryStorage();
+  storage.setItem("dantalian_narou_connection_v1", JSON.stringify({ connection: CONNECTION, savedAt: Date.now() }));
+  storage.setItem("dantalian_narou_novels_v1", JSON.stringify({
+    7: { novel: novelRow(7, ["sf"]), savedAt: Date.now() },
+  }));
+  const offline = loadClient(networkErrorHandler(), storage);
+  const result = await offline.client.loadNovel(7);
+  assert.equal(result.offline, true);
+  assert.equal(result.novel.id, 7);
+  assert.equal(result.connection.source, CONNECTION.source);
+
+  const denied = loadClient(connectionHandler(() => ({ status: 403, body: { error: { message: "denied" } } })), storage);
+  await assert.rejects(
+    () => denied.client.loadNovel(7),
+    (error) => {
+      assert.equal(error.status, 403);
+      assert.equal(error.authRequired, true);
+      return true;
+    },
+  );
+});
+
+test("fetchConnection falls back to the stored connection only on a network error", async () => {
+  const storage = memoryStorage();
+  const fresh = loadClient(connectionHandler(() => novelsResponse([], 0)), storage);
+  assert.equal((await fresh.client.fetchConnection()).source, CONNECTION.source);
+  const snapshot = storage.dump("dantalian_narou_connection_v1");
+  assert.equal(snapshot.connection.api_base, CONNECTION.api_base);
+  assert.ok(snapshot.savedAt > 0);
+
+  const offline = loadClient(networkErrorHandler(), storage);
+  assert.equal((await offline.client.fetchConnection()).source, CONNECTION.source);
+
+  for (const status of [401, 500]) {
+    const failing = loadClient(() => ({ status, body: { error: "unavailable" } }), storage);
+    await assert.rejects(
+      () => failing.client.fetchConnection(),
+      (error) => error.status === status,
+    );
+  }
+});
+
+test("localStorage failures never break the online paths or the error paths", async () => {
+  const broken = loadClient(
+    connectionHandler((url) => {
+      // loadCatalogue は一覧、loadNovel は書誌 1 件を受け取る。
+      const single = /\/novels\/(\d+)$/.exec(new URL(url).pathname);
+      if (single) return { status: 200, body: novelRow(Number(single[1]), ["sf"]) };
+      return novelsResponse([novelRow(1, ["sf"])], 1);
+    }),
+    failingStorage(),
+  );
+  assert.equal((await broken.client.loadCatalogue()).state, "ready");
+  assert.equal((await broken.client.loadNovel(1)).novel.id, 1);
+
+  const offlineBroken = loadClient(networkErrorHandler(), failingStorage());
+  await assert.rejects(() => offlineBroken.client.loadCatalogue(), TypeError);
+  await assert.rejects(() => offlineBroken.client.loadNovel(1), TypeError);
 });

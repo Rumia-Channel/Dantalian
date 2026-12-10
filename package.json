@@ -1,7 +1,7 @@
 {
   "scripts": {
     "typecheck:container": "tsc --project tsconfig.container.json",
-    "test:spa": "node --experimental-vm-modules --test \"worker/tests/spa_*_unit.mjs\" \"worker/tests/player_*_unit.mjs\" worker/tests/media_session_unit.mjs worker/tests/audiobook_progress_unit.mjs worker/tests/reader_controller_unit.mjs worker/tests/data_freshness_unit.mjs worker/tests/narou_client_unit.mjs"
+    "test:spa": "node --experimental-vm-modules --test \"worker/tests/spa_*_unit.mjs\" \"worker/tests/player_*_unit.mjs\" worker/tests/media_session_unit.mjs worker/tests/audiobook_progress_unit.mjs worker/tests/reader_controller_unit.mjs worker/tests/data_freshness_unit.mjs worker/tests/narou_client_unit.mjs worker/tests/sw_offline_unit.mjs"
   },
   "devDependencies": {
     "@cloudflare/containers": "^0.3.7",

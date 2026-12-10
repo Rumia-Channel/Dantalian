@@ -105,6 +105,27 @@ function createIndexedDb() {
   };
 }
 
+function successfulAudioBody(url) {
+  const parsed = new URL(url, "https://library.test");
+  if (parsed.pathname.startsWith("/api/audio/stream/")) {
+    const format = parsed.searchParams.get("format") || "opus";
+    const fileName = decodeURIComponent(parsed.pathname.split("/").pop() || "audio");
+    const stem = fileName.includes(".") ? fileName.slice(0, fileName.lastIndexOf(".")) : fileName;
+    return {
+      ok: true,
+      status: 200,
+      url: `https://library.test/audio/encoded/${format}/${stem}.${format}`,
+      blob: async () => ({ size: 640, type: format === "aac" ? AAC_MIME : "audio/ogg" }),
+    };
+  }
+  return {
+    ok: true,
+    status: 200,
+    url: `https://library.test${parsed.pathname}`,
+    blob: async () => ({ size: 5000, type: "audio/flac" }),
+  };
+}
+
 // The real audio-source.js / audio-cache.js run in the same context as prefetch.js,
 // so the manager is exercised against the production candidate and cache code.
 function createPage({
@@ -114,6 +135,8 @@ function createPage({
   cachedFormats = {},
   playabilityGate = null,
   withPlayabilityCache = true,
+  audioBody = null,
+  hidden = false,
 } = {}) {
   const fetchedUrls = [];
   const objectUrls = [];
@@ -144,9 +167,16 @@ function createPage({
       if (!playability) return { ok: false, status: 503, json: async () => ({}) };
       return { ok: true, status: 200, json: async () => playability };
     }
+    if (url.startsWith("/audio/") || url.startsWith("/api/audio/stream/")) {
+      if (audioBody) return audioBody(url);
+    }
     throw new Error(`Unexpected request: ${url}`);
   };
 
+  const documentStub = {
+    hidden,
+    createElement: () => ({ canPlayType: (mime) => canPlayType[mime] || "" }),
+  };
   const indexedDb = createIndexedDb();
   const sandbox = vm.createContext({
     console,
@@ -156,9 +186,7 @@ function createPage({
     queueMicrotask,
     URL: TestURL,
     URLSearchParams,
-    document: {
-      createElement: () => ({ canPlayType: (mime) => canPlayType[mime] || "" }),
-    },
+    document: documentStub,
     fetch: fetchStub,
     indexedDB: indexedDb,
     localStorage: {
@@ -198,6 +226,9 @@ function createPage({
     createManager,
     playabilityCalls: () => fetchedUrls.filter((url) => url.startsWith("/api/audio/playability/")),
     loadPolicy: () => call("loadAudioDataSaverPolicy()"),
+    documentStub,
+    audioBodyRequests: () => fetchedUrls.filter((url) =>
+      url.startsWith("/audio/") || url.startsWith("/api/audio/stream/")),
   };
 }
 
@@ -309,19 +340,19 @@ test("audioSourceSelectionSync uses the cached playability and falls back otherw
   assert.deepEqual([...after.sizes], [640, 800, 5000]);
 });
 
-test("schedule resolves the metadata window without fetching audio bodies", async () => {
-  const page = createPage();
+test("schedule resolves the metadata window and prefetches only immediate audio bodies", async () => {
+  const page = createPage({ audioBody: successfulAudioBody });
   await page.loadPolicy();
   const manager = page.createManager();
   manager.schedule(entriesOf(20));
   await flush();
-  // Only the playability endpoint is contacted: no /audio/ or /api/audio/stream/ body request.
   assert.equal(page.playabilityCalls().length, 12, "lookaheadMetadata defaults to 12");
-  assert.equal(
-    page.fetchedUrls.filter((url) => url.startsWith("/audio/") || url.startsWith("/api/audio/stream/")).length,
-    0,
-    "no audio body is downloaded",
-  );
+  const bodyRequests = page.audioBodyRequests();
+  assert.equal(bodyRequests.length, 3, "only lookaheadBlob tracks download bodies");
+  const bodyHashes = new Set(bodyRequests.map((url) =>
+    new URL(url, "https://library.test").pathname.split("/").pop()));
+  assert.deepEqual([...bodyHashes].sort(), ["hash1.flac", "hash2.flac", "hash3.flac"]);
+  assert.equal(page.objectUrls.length, 3, "the immediate audio bodies become Blob URLs");
   assert.equal(manager.lookaheadMetadata, 12);
   assert.equal(manager.lookaheadBlob, 3);
   assert.equal(manager.maxConcurrency, 2);
@@ -330,6 +361,7 @@ test("schedule resolves the metadata window without fetching audio bodies", asyn
   manager.schedule(entriesOf(20));
   await flush();
   assert.equal(page.playabilityCalls().length, 12, "an unchanged queue does not re-resolve");
+  assert.equal(page.audioBodyRequests().length, 3, "an unchanged queue reuses the prepared bodies");
   manager.dispose();
 });
 
@@ -378,6 +410,150 @@ test("blob preparation only covers the immediate tracks and is capped", async ()
   assert.equal(first.size, 640);
   assert.equal(first.format, "opus");
   assert.equal(first.entry, entries[0]);
+});
+
+test("an IndexedDB hit does not fetch the audio body over the network", async () => {
+  const page = createPage({
+    audioBody: async () => { throw new Error("network must not be used"); },
+  });
+  await page.loadPolicy();
+  const entry = entriesOf(1)[0];
+  await page.writeCachedRecord(entry.track.file_hash, "opus", 640);
+  await page.call(`fetchAudioPlayabilityCached(${JSON.stringify(entry.track)}, "flac")`);
+  page.fetchedUrls.length = 0;
+
+  const manager = page.createManager();
+  manager.schedule([entry]);
+  await flush();
+  assert.equal(page.fetchedUrls.length, 0, "neither metadata nor the body hits the network");
+  assert.ok(manager.peek(entry)?.url, "the IndexedDB artifact is still prepared");
+  manager.dispose();
+});
+
+test("an IndexedDB miss prefetches the body while visible and take returns its Blob URL", async () => {
+  const page = createPage({ audioBody: successfulAudioBody });
+  await page.loadPolicy();
+  const entry = entriesOf(1)[0];
+  const manager = page.createManager();
+  manager.schedule([entry]);
+  await flush(20);
+
+  assert.deepEqual(page.audioBodyRequests(), [
+    "/api/audio/stream/hash1.flac?ext=flac&format=opus&cache=true&wait=true",
+  ]);
+  const prepared = manager.peek(entry);
+  assert.ok(prepared, "the network body is prepared");
+  assert.match(prepared.url, /^blob:library\.test\//);
+  assert.equal(prepared.format, "opus");
+  assert.equal(prepared.size, 640);
+  assert.equal(page.objectUrls[0].blob.size, 640);
+  assert.equal(page.indexedDb.records.size, 0, "prefetch does not write the persistent cache");
+
+  const taken = manager.take(entry);
+  assert.ok(taken);
+  assert.equal(taken.url, prepared.url);
+  assert.equal(taken.format, "opus");
+  manager.dispose();
+});
+
+test("document.hidden prevents starting a network body prefetch", async () => {
+  const page = createPage({ audioBody: successfulAudioBody, hidden: true });
+  await page.loadPolicy();
+  const originalPrefetch = page.sandbox.fetchAudioPrefetchSource;
+  assert.equal(typeof originalPrefetch, "function", "the classic script exposes the prefetch fetcher");
+  let prefetchCalls = 0;
+  page.sandbox.fetchAudioPrefetchSource = async (item) => {
+    prefetchCalls += 1;
+    return originalPrefetch(item);
+  };
+
+  const entry = entriesOf(1)[0];
+  const manager = page.createManager();
+  manager.schedule([entry]);
+  await flush(20);
+  assert.equal(prefetchCalls, 0, "the network prefetcher is not started while hidden");
+  assert.deepEqual(page.audioBodyRequests(), []);
+  assert.equal(manager.peek(entry), null, "nothing is prepared without IndexedDB or network input");
+  manager.dispose();
+});
+
+test("a compressed prefetch does not adopt an original redirect", async () => {
+  const originalRedirectBody = (url) => {
+    const parsed = new URL(url, "https://library.test");
+    const fileName = decodeURIComponent(parsed.pathname.split("/").pop() || "audio");
+    return {
+      ok: true,
+      status: 200,
+      url: `https://library.test/audio/${fileName}`,
+      blob: async () => ({ size: 5000, type: "audio/flac" }),
+    };
+  };
+  const page = createPage({ audioBody: originalRedirectBody });
+  await page.loadPolicy();
+  const entry = entriesOf(1)[0];
+  const manager = page.createManager();
+  manager.schedule([entry]);
+  await flush(20);
+
+  assert.deepEqual(page.audioBodyRequests(), [
+    "/api/audio/stream/hash1.flac?ext=flac&format=opus&cache=true&wait=true",
+    "/api/audio/stream/hash1.flac?ext=flac&format=aac&cache=true&wait=true",
+  ]);
+  assert.equal(page.objectUrls.length, 0, "the redirected original never becomes a compressed Blob URL");
+  assert.equal(manager.peek(entry), null);
+  assert.equal(page.indexedDb.records.size, 0);
+  manager.dispose();
+});
+
+test("a track whose known prefetch size exceeds the memory cap is not downloaded", async () => {
+  const oversized = 65 * 1024 * 1024;
+  const page = createPage({
+    audioBody: successfulAudioBody,
+    playability: {
+      original: { available: true, size_bytes: oversized },
+      opus: { available: true, size_bytes: oversized },
+      aac: { available: true, size_bytes: oversized },
+      preferred_format: "opus",
+    },
+  });
+  await page.loadPolicy();
+  const entry = entriesOf(1)[0];
+  const manager = page.createManager();
+  manager.schedule([entry]);
+  await flush(20);
+
+  assert.deepEqual(page.audioBodyRequests(), []);
+  assert.equal(page.objectUrls.length, 0);
+  assert.equal(manager.peek(entry), null);
+  manager.dispose();
+});
+
+test("a failed network prefetch drops the record and leaves network fallback candidates", async () => {
+  const failingAudioBody = async () => ({
+    ok: false,
+    status: 503,
+    url: "https://library.test/unavailable",
+    blob: async () => ({ size: 0 }),
+  });
+  const page = createPage({ audioBody: failingAudioBody });
+  await page.loadPolicy();
+  const entry = entriesOf(1)[0];
+  await page.call(`fetchAudioPlayabilityCached(${JSON.stringify(entry.track)}, "flac")`);
+  const manager = page.createManager();
+  manager.schedule([entry]);
+  await flush(20);
+
+  assert.equal(manager.peek(entry), null, "the failed record is removed");
+  assert.equal(page.indexedDb.records.size, 0, "the failure does not write the persistent cache");
+  const fallback = manager.resolveSyncFallback(entry);
+  assert.equal(fallback.fromPlayabilityCache, true);
+  assert.deepEqual([...fallback.urls], [
+    "/api/audio/stream/hash1.flac?ext=flac&format=opus",
+    "/api/audio/stream/hash1.flac?ext=flac&format=aac",
+    "/audio/hash1.flac",
+  ]);
+  assert.ok(fallback.urls.every((url) => !url.startsWith("blob:")), "fallback candidates stay network URLs");
+  manager.dispose();
 });
 
 test("take hands out a Blob URL once and never revokes it afterwards", async () => {

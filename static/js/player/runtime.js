@@ -7,6 +7,9 @@
     const PLAYER_AUDIO_SETTINGS_KEY = "dantalian_player_audio_settings_v1";
     const AUDIO_RUNTIME_INSTANCE_KEY = "__dantalianAudioRuntime";
     const AUDIO_RUNTIME_DEFAULT_SETTINGS = { volume: 1, muted: false, outputMode: "native" };
+    // 読書ページへのキュー復元用 snapshot。queuechange / trackchange を 2 秒の trailing throttle で保存し、
+    // pagehide と visibilitychange(hidden) では即時 flush する。
+    const PLAYER_QUEUE_SNAPSHOT_THROTTLE_MS = 2000;
 
     function audioRuntimeRoot() {
         if (typeof globalThis !== "undefined" && globalThis) return globalThis;
@@ -93,6 +96,9 @@
             this._mediaSession = null;
             this._componentErrors = [];
             this._lastRoute = null;
+            this._queueSnapshot = null;
+            this._queueSnapshotTimer = null;
+            this._queueSnapshotLifecycle = [];
             this._diagnosticsEnvironment = this._createDiagnosticsEnvironment();
             this.settings = this._loadAudioSettings();
         }
@@ -290,6 +296,7 @@
                     prefetchManager,
                 });
                 this._applySettingsToEngine(this._engine);
+                this._attachQueueSnapshot(this._engine);
             } catch (error) {
                 this._engine = null;
                 this._componentError("PlayerEngine", error);
@@ -357,6 +364,115 @@
             if (!this._ensureEngine()) return;
             this._ensureProgressManager();
             this._ensureMediaSession();
+        }
+
+        // ---------- 最終キュー snapshot (読書ページでの復元用) ----------
+
+        // engine 生成直後に呼ぶ。PlayerQueueSnapshot グローバルが無い環境では何もしない。
+        _attachQueueSnapshot(engine) {
+            if (this._disposed || this._queueSnapshot) return Boolean(this._queueSnapshot);
+            const snapshot = audioRuntimeGlobal("PlayerQueueSnapshot");
+            if (!snapshot || typeof snapshot.capture !== "function"
+                || !engine || typeof engine.on !== "function") {
+                return false;
+            }
+            this._queueSnapshot = snapshot;
+            const schedule = () => this._scheduleQueueSnapshot(engine);
+            try {
+                engine.on("queuechange", schedule);
+                engine.on("trackchange", schedule);
+            } catch (error) {
+                this._queueSnapshot = null;
+                this._componentError("PlayerQueueSnapshot.subscribe", error);
+                return false;
+            }
+            this._subscribeQueueSnapshotLifecycle(engine);
+            return true;
+        }
+
+        // throttle 2 秒の trailing。最初のイベントから 2 秒後に、その時点の最新キューを 1 回だけ書く。
+        _scheduleQueueSnapshot(engine) {
+            if (this._disposed) return false;
+            const queue = engine && engine.queue;
+            // キューが空のときは capture しない (最後に再生していたキューだけを残す)。
+            if (!Array.isArray(queue) || queue.length === 0) return false;
+            if (this._queueSnapshotTimer !== null) return true;
+            if (typeof setTimeout !== "function") {
+                this._flushQueueSnapshot(engine);
+                return true;
+            }
+            this._queueSnapshotTimer = setTimeout(() => {
+                this._queueSnapshotTimer = null;
+                this._flushQueueSnapshot(engine);
+            }, PLAYER_QUEUE_SNAPSHOT_THROTTLE_MS);
+            return true;
+        }
+
+        // 待機中の throttle を打ち切って即時保存する。pagehide / 非表示切替で呼ぶ。
+        _flushQueueSnapshot(engine) {
+            if (this._queueSnapshotTimer !== null) {
+                if (typeof clearTimeout === "function") clearTimeout(this._queueSnapshotTimer);
+                this._queueSnapshotTimer = null;
+            }
+            if (this._disposed) return false;
+            const snapshot = this._queueSnapshot;
+            if (!snapshot || typeof snapshot.capture !== "function") return false;
+            const queue = engine && engine.queue;
+            if (!Array.isArray(queue) || queue.length === 0) return false;
+            try {
+                return snapshot.capture(queue, engine.index) !== false;
+            } catch (error) {
+                this._componentError("PlayerQueueSnapshot.capture", error);
+                return false;
+            }
+        }
+
+        _subscribeQueueSnapshotLifecycle(engine) {
+            const flush = () => this._flushQueueSnapshot(engine);
+            const win = audioRuntimeWindow();
+            if (win && typeof win.addEventListener === "function") {
+                try {
+                    win.addEventListener("pagehide", flush);
+                    this._queueSnapshotLifecycle.push({ target: win, event: "pagehide", handler: flush });
+                } catch (error) {
+                    this._componentError("PlayerQueueSnapshot.pagehide", error);
+                }
+            }
+            const doc = typeof document !== "undefined" && document ? document : null;
+            if (doc && typeof doc.addEventListener === "function") {
+                const handler = () => {
+                    // visibilityState を読めない環境では、イベントが来た時点で非表示とみなす。
+                    let hidden = true;
+                    try {
+                        const state = doc.visibilityState;
+                        if (typeof state === "string") hidden = state !== "visible";
+                    } catch {}
+                    if (hidden) this._flushQueueSnapshot(engine);
+                };
+                try {
+                    doc.addEventListener("visibilitychange", handler);
+                    this._queueSnapshotLifecycle.push({ target: doc, event: "visibilitychange", handler });
+                } catch (error) {
+                    this._componentError("PlayerQueueSnapshot.visibilitychange", error);
+                }
+            }
+        }
+
+        _detachQueueSnapshot() {
+            if (this._queueSnapshotTimer !== null) {
+                if (typeof clearTimeout === "function") clearTimeout(this._queueSnapshotTimer);
+                this._queueSnapshotTimer = null;
+            }
+            this._queueSnapshotLifecycle.forEach(({ target, event, handler }) => {
+                if (!target || typeof target.removeEventListener !== "function") return;
+                try {
+                    target.removeEventListener(event, handler);
+                } catch {
+                    // 破棄時の解除失敗は無害。
+                }
+            });
+            this._queueSnapshotLifecycle = [];
+            this._queueSnapshot = null;
         }
 
         // 依存クラスより先に getAudioRuntime() だけが評価された場合でも、
@@ -562,6 +678,7 @@
         dispose() {
             if (this._disposed) return false;
             this.saveAudioSettings();
+            this._detachQueueSnapshot();
             this._disposed = true;
             this._disposePart(this._mediaSession);
             this._disposePart(this._progressManager);
