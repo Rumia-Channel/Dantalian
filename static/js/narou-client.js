@@ -1,8 +1,11 @@
 // narou.rs の書誌情報と EPUB はブラウザが直接取得する。
 //
 // Dantalian は接続情報・対象タグと EPUB 宛先の 302 だけを用意する。
-// カタログはサーバーにも端末にも永続保存しない。EPUB だけは端末側の
-// 容量制限付きキャッシュを使用でき、鮮度は API の last_update で確認する。
+// 完全オフラインでも一覧と書誌を開けるよう、取得に成功したカタログ・書誌・
+// 接続情報は localStorage に写し取り、network error 時だけその写しへ
+// フォールバックする。認証エラー (401/403) や上流の HTTP エラーでは絶対に
+// 写しを返さず、そのままエラーを投げる。EPUB だけは端末側の容量制限付き
+// キャッシュを使用でき、鮮度は API の last_update で確認する。
 //
 // 認証は narou.rs の既存ユーザー認証（Cloudflare Access セッション /
 // ネイティブの UI セッション）をそのまま使う。access_token のような新しい
@@ -11,18 +14,63 @@
     // お気に入りタグは全タグではなく favorite_tags だけを読む。
     const FAVOURITE_TAGS_PATH = "/favorite-tags";
 
+    // オフライン写しの localStorage キー。読み書きの失敗は握りつぶす。
+    const CONNECTION_SNAPSHOT_KEY = "dantalian_narou_connection_v1";
+    const CATALOGUE_SNAPSHOT_KEY = "dantalian_narou_catalogue_v1";
+    const NOVEL_SNAPSHOT_KEY = "dantalian_narou_novels_v1";
+    // 書誌写しの LRU 上限 (古いものから削除する)。
+    const NOVEL_SNAPSHOT_LIMIT = 50;
+
     let catalogueRequest = null;
+
+    function readStorageJson(key) {
+        try {
+            const raw = localStorage.getItem(key);
+            return raw ? JSON.parse(raw) : null;
+        } catch {
+            return null;
+        }
+    }
+
+    function writeStorageJson(key, value) {
+        try {
+            localStorage.setItem(key, JSON.stringify(value));
+        } catch {}
+    }
+
+    // オフライン判定は fetch の reject (error.status も error.authRequired も
+    // 未設定) のみ。HTTP エラーでは絶対に写しを返さない。
+    function isNetworkError(error) {
+        return !error || (error.status === undefined && error.authRequired === undefined);
+    }
 
     // Dantalian の接続情報（認証は含まれない）。
     async function fetchConnection() {
-        const response = await fetch("/api/narou/connection", { cache: "no-store" });
+        let response;
+        try {
+            response = await fetch("/api/narou/connection", { cache: "no-store" });
+        } catch (networkError) {
+            // network error のときだけ保存済みの接続へフォールバックする。
+            const snapshot = readStorageJson(CONNECTION_SNAPSHOT_KEY);
+            if (snapshot && snapshot.connection && typeof snapshot.connection === "object") {
+                return snapshot.connection;
+            }
+            throw networkError;
+        }
         const payload = await response.json().catch(() => null);
         if (!response.ok) {
-            throw new Error(payload?.error || `narou 接続情報の取得に失敗しました（HTTP ${response.status}）。`);
+            const error = new Error(payload?.error || `narou 接続情報の取得に失敗しました（HTTP ${response.status}）。`);
+            error.status = response.status;
+            error.authRequired = response.status === 401 || response.status === 403;
+            throw error;
         }
         if (!payload || typeof payload !== "object") {
-            throw new Error("narou 接続情報の応答が不正です。");
+            // 応答は返ってきているためオフライン扱いにしない。
+            const error = new Error("narou 接続情報の応答が不正です。");
+            error.status = response.status;
+            throw error;
         }
+        writeStorageJson(CONNECTION_SNAPSHOT_KEY, { connection: payload, savedAt: Date.now() });
         return payload;
     }
 
@@ -307,8 +355,46 @@
     // (行どうしは OR) に 1 クエリを投げ、作品 ID で和集合を取る。全件を
     // 落としてクライアントで選別する従来の方法は、ライブラリが大きいと
     // API 全体が重く応答しないため使わない。
+    //
+    // 成功時のカタログはオフライン写しとして localStorage に保存する。
+    // network error 時には写しへフォールバックし、オフライン状態を伝える。
+    function saveCatalogueSnapshot(items, tags, connection) {
+        writeStorageJson(CATALOGUE_SNAPSHOT_KEY, {
+            items,
+            tags,
+            connection,
+            savedAt: Date.now(),
+        });
+    }
+
+    // network error のときだけ保存済みカタログを { state: "offline" } で返す。
+    // HTTP エラー (status/authRequired 付き) では null を返して呼び出し元が
+    // そのまま throw できるようにする。
+    function offlineCatalogueResult(error) {
+        if (!isNetworkError(error)) return null;
+        const snapshot = readStorageJson(CATALOGUE_SNAPSHOT_KEY);
+        if (!snapshot || !Array.isArray(snapshot.items)) return null;
+        const result = {
+            state: "offline",
+            items: snapshot.items,
+            tags: Array.isArray(snapshot.tags) ? snapshot.tags : [],
+            connection: snapshot.connection || null,
+            savedAt: typeof snapshot.savedAt === "number" ? snapshot.savedAt : 0,
+        };
+        client.items = result.items;
+        client.state = result.state;
+        return result;
+    }
+
     async function loadCatalogue({ verifyConnection = false } = {}) {
-        const connection = await fetchConnection();
+        let connection;
+        try {
+            connection = await fetchConnection();
+        } catch (error) {
+            const offline = offlineCatalogueResult(error);
+            if (offline) return offline;
+            throw error;
+        }
         if (!connection.configured) {
             const result = { state: "disabled", items: [], tags: [], connection };
             client.items = result.items;
@@ -337,6 +423,7 @@
                 const result = { state: "ready", items: [], tags: [], connection };
                 client.items = result.items;
                 client.state = result.state;
+                saveCatalogueSnapshot(result.items, result.tags, connection);
                 return result;
             }
             const perMember = await Promise.all(
@@ -359,8 +446,11 @@
             const result = { state: "ready", items, tags, connection };
             client.items = items;
             client.state = result.state;
+            saveCatalogueSnapshot(items, tags, connection);
             return result;
         } catch (error) {
+            const offline = offlineCatalogueResult(error);
+            if (offline) return offline;
             // 認証・通信の失敗からログインリンクを出せるようにする。
             error.connection = connection;
             throw error;
@@ -378,19 +468,67 @@
     }
 
     // 小説 1 件の書誌情報を直接取得する。
+    //
+    // 成功時の書誌はオフライン写しとして localStorage に保存し (LRU 上限
+    // 50 件)、network error 時には { novel, connection, offline: true } で
+    // 返す。認証・HTTP エラーでは写しを使わない。
+    function rememberNovel(novelId, novel) {
+        const stored = readStorageJson(NOVEL_SNAPSHOT_KEY);
+        // 無い・壊れた写しは新しく作り直す。
+        const map = stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
+        map[String(novelId)] = { novel, savedAt: Date.now() };
+        const entries = Object.entries(map)
+            .filter(([, entry]) => entry && typeof entry === "object")
+            .sort(([, a], [, b]) => (a.savedAt || 0) - (b.savedAt || 0));
+        while (entries.length > NOVEL_SNAPSHOT_LIMIT) entries.shift();
+        writeStorageJson(NOVEL_SNAPSHOT_KEY, Object.fromEntries(entries));
+    }
+
+    function cachedNovel(novelId) {
+        const map = readStorageJson(NOVEL_SNAPSHOT_KEY);
+        if (!map || typeof map !== "object" || Array.isArray(map)) return null;
+        const entry = map[String(novelId)];
+        return entry && entry.novel && typeof entry.novel === "object" ? entry.novel : null;
+    }
+
+    function savedConnection() {
+        const snapshot = readStorageJson(CONNECTION_SNAPSHOT_KEY);
+        return snapshot && snapshot.connection && typeof snapshot.connection === "object"
+            ? snapshot.connection
+            : null;
+    }
+
+    // network error かつ書誌の写しがあるときだけオフライン結果を返す。
+    function offlineNovelResult(novelId, error) {
+        if (!isNetworkError(error)) return null;
+        const novel = cachedNovel(novelId);
+        if (!novel) return null;
+        return { novel, connection: savedConnection(), offline: true };
+    }
+
     async function loadNovel(id) {
         const novelId = Number(id);
         if (!Number.isInteger(novelId) || novelId < 0) {
             throw new Error("小説 ID が不正です。");
         }
-        const connection = await fetchConnection();
+        let connection;
+        try {
+            connection = await fetchConnection();
+        } catch (error) {
+            const offline = offlineNovelResult(novelId, error);
+            if (offline) return offline;
+            throw error;
+        }
         if (!connection.configured) {
             throw new Error("narou.rs が設定されていません。");
         }
         try {
             const novel = await readJson(connection, `/novels/${encodeURIComponent(String(novelId))}`);
+            rememberNovel(novelId, novel);
             return { novel, connection };
         } catch (error) {
+            const offline = offlineNovelResult(novelId, error);
+            if (offline) return offline;
             // 認証・通信の失敗からログインリンクを出せるようにする。
             error.connection = connection;
             throw error;

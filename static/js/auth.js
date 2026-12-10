@@ -9,6 +9,9 @@
     var authRequirementPromise = null;
     var AUTH_REQUIRED_CACHE_KEY = "dantalian_auth_required";
     var AUTH_REQUIRED_CACHE_TTL = 5 * 60 * 1000;
+    // 完全オフラインでも SPA が起動できるよう、認証要件を localStorage に永続化する。
+    var AUTH_REQUIRED_PERSIST_KEY = "dantalian_auth_required_v1";
+    var AUTH_REQUIRED_PERSIST_TTL = 7 * 24 * 60 * 60 * 1000;
 
     function getAuthToken() {
         try {
@@ -99,6 +102,32 @@
         try {
             sessionStorage.removeItem(AUTH_REQUIRED_CACHE_KEY);
         } catch {}
+        try {
+            localStorage.removeItem(AUTH_REQUIRED_PERSIST_KEY);
+        } catch {}
+    }
+
+    // 永続化した認証要件 (TTL 7 日)。読み書きの失敗は握りつぶす。
+    function readPersistedAuthRequirement() {
+        try {
+            var raw = localStorage.getItem(AUTH_REQUIRED_PERSIST_KEY);
+            if (!raw) return null;
+            var persisted = JSON.parse(raw);
+            if (!persisted || typeof persisted.required !== "boolean") return null;
+            if (typeof persisted.at !== "number" || Date.now() - persisted.at > AUTH_REQUIRED_PERSIST_TTL) return null;
+            return persisted.required;
+        } catch {
+            return null;
+        }
+    }
+
+    function persistAuthRequirement(required) {
+        try {
+            localStorage.setItem(AUTH_REQUIRED_PERSIST_KEY, JSON.stringify({
+                required: required,
+                at: Date.now(),
+            }));
+        } catch {}
     }
 
     function readAuthRequirement() {
@@ -116,12 +145,22 @@
                 credentials: "same-origin",
             })
                 .then(async function (response) {
-                    if (!response.ok) return response.status !== 404;
-                    var body = await response.json().catch(function () { return null; });
-                    return !body || body.authentication_required !== false;
+                    var required;
+                    if (!response.ok) {
+                        required = response.status !== 404;
+                    } else {
+                        var body = await response.json().catch(function () { return null; });
+                        required = !body || body.authentication_required !== false;
+                    }
+                    // 応答を受け取れたときだけ永続値を更新する。
+                    persistAuthRequirement(required);
+                    return required;
                 })
                 .catch(function () {
-                    return true;
+                    // network error のときだけ永続値へフォールバックする。
+                    // 永続値が無ければ従来どおり required=true と見なす。
+                    var persisted = readPersistedAuthRequirement();
+                    return persisted === null ? true : persisted;
                 })
                 .then(function (required) {
                     writeCachedAuthRequirement(required);

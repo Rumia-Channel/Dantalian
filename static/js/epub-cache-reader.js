@@ -26,6 +26,9 @@
         if (narou) {
             const id = Number(narou[1]);
             const current = await window.narouClient.loadNovel(id);
+            // narou-client のオフライン契約: サーバーに届かないとき { novel, connection, offline: true } が返る。
+            // その場合は端末にキャッシュした版を警告付きで表示する。
+            if (current.offline) state.warning = "オフラインのため、端末にキャッシュした版を表示しています。";
             const key = window.narouClient.bookKey(id, current.connection);
             parameters.set("book-key", key);
             parameters.set("content-hash", window.narouClient.contentHash(current.novel));
