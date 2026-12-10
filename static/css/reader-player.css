@@ -1,0 +1,109 @@
+/* 読書ページ (/vendor/bibi/dantalian.html) 用の音声ミニプレイヤー。
+   Bibi の UI (メニューバー・ページ送り矢印・スライダー) と重ならないよう、
+   画面下部中央に浮くコンパクトなピルとして配置する。 */
+
+#dantalian-reader-player {
+    position: fixed;
+    left: 50%;
+    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%);
+    /* Bibi 側の最大値 (9999999) より上に浮かせる。 */
+    z-index: 2147483000;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-width: min(88vw, 360px);
+    padding: 8px 10px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 999px;
+    background: rgba(10, 14, 22, 0.78);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    color: #f2f4f8;
+    font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+    font-size: 13px;
+    line-height: 1.4;
+    box-sizing: border-box;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+}
+
+#dantalian-reader-player[data-expanded="true"] {
+    border-radius: 18px;
+    padding: 10px 12px;
+}
+
+.reader-player-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.reader-player-main {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.reader-player-button {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: #f2f4f8;
+    font: inherit;
+    font-size: 14px;
+    cursor: pointer;
+}
+
+.reader-player-button:hover,
+.reader-player-button:focus-visible {
+    background: rgba(255, 255, 255, 0.14);
+    outline: none;
+}
+
+.reader-player-play {
+    background: rgba(255, 255, 255, 0.16);
+}
+
+/* 曲名。タップでプレイヤーを展開する。長いタイトルは省略する。 */
+.reader-player-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 220px;
+    overflow: hidden;
+    padding: 6px 8px 6px 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    cursor: pointer;
+}
+
+.reader-player-seek {
+    flex: 1 1 auto;
+    min-width: 80px;
+    height: 18px;
+    margin: 0;
+    accent-color: #8ab4ff;
+    cursor: pointer;
+}
+
+.reader-player-time {
+    flex: none;
+    color: rgba(242, 244, 248, 0.8);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}

@@ -94,13 +94,22 @@ git -C .tmp/bibi-source cat-file blob HEAD:LICENSE | sha256sum
 ### 端末内 EPUB キャッシュ（IndexedDB）
 
 - [`static/js/epub-cache.js`](../static/js/epub-cache.js) / [`epub-cache-reader.js`](../static/js/epub-cache-reader.js) / [`epub-cache-bibi.js`](../static/js/epub-cache-bibi.js) により、EPUB 本文をブラウザの IndexedDB へ LRU キャッシュします（既定上限 512 MiB、`0` で無効化＋全削除）。
-- 通常書籍は登録済み `file_hash`、narou.rs は接続先・作品 ID・`last_update` を毎回オンラインで照合します。オフライン閲覧は行わず、認証失敗や上流 `503` 時に旧版を最新版として表示しません。
+- 通常書籍は登録済み `file_hash`、narou.rs は接続先・作品 ID・`last_update` を毎回オンラインで照合します。オフライン時のみ、端末にキャッシュ済みの版を「オフラインのため、端末にキャッシュした版を表示しています。」の警告付きで表示します。認証失敗や上流 `503` 時に旧版を最新版として表示することはありません。
 - PDF・画像 ZIP は対象外です。
 
 ### Web 小説（narou.rs）の直接取得
 
 - narou.rs の作品は `/reader/?narou=<id>` から起動し、Dantalian の `/api/narou/novels/{id}/epub` が設定済み narou.rs の `/api/read/v1/novels/{id}/epub` へ `302` リダイレクトします。
 - ホストプリセットはこの同一 Origin・非負整数 ID の宛先に限り `request-with-credentials: true` を有効化し、利用者の既存ログイン Cookie で直接取得します。Range 非対応サーバーが `200` で EPUB 全体を返した場合もそのまま端末内で展開し、二重取得しません。
+
+### 読書ページの音声ミニプレイヤー
+
+- 読書ページ `/vendor/bibi/dantalian.html` は SPA とは別のトップレベルページのため、本を開くと SPA の音声再生は停止します。[`static/js/player/queue-snapshot.js`](../static/js/player/queue-snapshot.js) が SPA 側で最後に再生していたキューを `localStorage`（`dantalian_player_queue_v1`、最大 300 件・復元に必要なフィールドのみ）へ保存し、[`static/js/reader-player.js`](../static/js/reader-player.js) が読書ページで復元して画面下部中央のミニプレイヤー（[`static/css/reader-player.css`](../static/css/reader-player.css)）を表示します。自動再生は行わず、再生ボタンの操作から始まります。
+- キュー snapshot は SPA 側の `runtime.js` がエンジンの `queuechange` / `trackchange` を 2 秒の trailing throttle で保存し、`pagehide` とタブ非表示時に即時保存します（キューが空のときは保存しません）。
+- 復元したキューは通常の再生エンジン（`/js/player/engine.js` 一式）で再生するため、Media Session によるロック画面 / 通知のコントロール・メタデータ・シークと、画面ロック中のバックグラウンド再生が有効になります。
+- アルバムがオーディオブック（`media_type: "audiobook"`）で保存済み位置がある場合は、`AudiobookProgressManager` の `getProgress` / `scheduleResume` でその曲と位置から再開します。
+- ミニプレイヤーの初期状態は閉じたピル（再生/一時停止＋曲名）で、タップでシークバー・前後曲・閉じるを展開します。閉じるとそのページセッションでは再表示されません。
+- ミニプレイヤー向けアセット（`/css/reader-player.css`・`/js/player/queue-snapshot.js`・`/js/reader-player.js` と player 一式スクリプト）は `dantalian.html` の `<link>` / `<script>` として bibi.js より前に注入され、`hostReaderVersion()` の SHA-256 ダイジェスト対象に含まれるため内容変更で注入 URL の `?v=` が変わります。
 
 ---
 

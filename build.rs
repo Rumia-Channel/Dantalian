@@ -25,6 +25,7 @@ fn main() {
         "static/css/playlist.css",
         "static/css/licenses.css",
         "static/css/reader.css",
+        "static/css/reader-player.css",
         "static/css/app-shell.css",
     ];
 
@@ -81,6 +82,8 @@ fn main() {
         "static/js/player/engine.js",
         "static/js/player/runtime.js",
         "static/js/player/ui.js",
+        "static/js/player/queue-snapshot.js",
+        "static/js/reader-player.js",
         "static/js/music/playlists.js",
         "static/js/music/playlist-editor.js",
         "static/js/licenses.js",

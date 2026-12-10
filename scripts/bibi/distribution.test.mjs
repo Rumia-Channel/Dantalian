@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { hostReaderVersion, importManifestName, manifestName, renderHostEntry, requiredAssets, sha256, verifyImported, verifyUpstream } from './distribution.mjs';
+import { hostReaderScripts, hostReaderStylesheets, hostReaderVersion, importManifestName, manifestName, renderHostEntry, requiredAssets, sha256, verifyImported, verifyUpstream } from './distribution.mjs';
 
 const project = new URL('../../', import.meta.url);
 const sourcePin = JSON.parse(await readFile(new URL('bibi.lock.json', project)));
@@ -112,4 +112,56 @@ test('host metadata cannot claim a different upstream manifest', async t => {
     f.metadata.upstreamManifestSha256 = '0'.repeat(64);
     await writeFile(join(f.root, importManifestName), JSON.stringify(f.metadata));
     await assert.rejects(verifyImported(f.root, f.pin, preset));
+});
+
+test('the host entry injects the mini-player stylesheet and player scripts before the bootstrap', () => {
+    const indexBytes = Buffer.from('<!doctype html><script src="resources/scripts/bibi.js?v=fixture" data-bibi-preset=""></script>');
+    const html = renderHostEntry(indexBytes, preset, hostVersion).toString('utf8');
+    assert.ok(html.includes(`<link rel="stylesheet" href="/css/reader-player.css?v=${hostVersion}">`),
+        'the mini-player stylesheet must be injected');
+    const playerScripts = [
+        '/js/player/diagnostics.js', '/js/player/audio-source.js', '/js/player/audio-cache.js',
+        '/js/player/prefetch.js', '/js/player/media-session.js', '/js/player/audiobook-progress.js',
+        '/js/player/engine.js', '/js/player/runtime.js', '/js/player/queue-snapshot.js',
+        '/js/reader-player.js',
+    ];
+    let previous = -1;
+    for (const path of playerScripts) {
+        const tag = `<script src="${path}?v=${hostVersion}"></script>`;
+        const at = html.indexOf(tag);
+        assert.ok(at >= 0, `${tag} must be injected`);
+        assert.ok(at > previous, `${path} must keep the index.html script order`);
+        previous = at;
+    }
+    // 注入された /js/ スクリプトはすべて hostReaderVersion のダイジェスト対象でなければならない。
+    // 漏れた資産は ?v= が内容に縛られず、immutable キャッシュに古い版が永遠に滞留する。
+    const injectedScripts = [...html.matchAll(/<script\b[^>]*\bsrc="(\/js\/[^"?]+)\?v=[^"]+"[^>]*>/g)]
+        .map(match => match[1]);
+    assert.ok(injectedScripts.length > 0, 'the host entry must inject host scripts');
+    for (const path of injectedScripts) {
+        assert.ok(hostReaderScripts.includes(path.slice('/js/'.length)),
+            `${path} must be a hostReaderVersion digest target`);
+    }
+    for (const path of ['/js/epub-cache.js', '/js/narou-client.js', '/js/reader-preferences.js']) {
+        assert.ok(html.includes(`<script src="${path}?v=${hostVersion}"></script>`), `${path} stays injected`);
+    }
+    assert.ok(html.indexOf('id="dantalian-reader-bootstrap"') > previous,
+        'the reader bootstrap stays the last injected script');
+    assert.ok(html.indexOf('<link ') < html.indexOf('<script'), 'the stylesheet link precedes the scripts');
+});
+
+test('hostReaderVersion digests every injected host script and the stylesheet', async () => {
+    // 共有 player 一式 (engine / prefetch / audio-cache など) も注入対象なので必ずダイジェストに載る。
+    for (const name of ['player/engine.js', 'player/prefetch.js', 'player/audio-cache.js', 'reader-player.js']) {
+        assert.ok(hostReaderScripts.includes(name), `${name} must be a hostReaderVersion digest target`);
+    }
+    assert.deepEqual(hostReaderStylesheets, ['reader-player.css']);
+    const digests = [];
+    for (const name of hostReaderScripts) {
+        digests.push(`${name}\0${sha256(await readFile(new URL(`static/js/${name}`, project)))}`);
+    }
+    for (const name of hostReaderStylesheets) {
+        digests.push(`css/${name}\0${sha256(await readFile(new URL(`static/css/${name}`, project)))}`);
+    }
+    assert.equal(hostVersion, sha256(Buffer.from(digests.join('\n'))));
 });

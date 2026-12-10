@@ -6,6 +6,8 @@ import vm from "node:vm";
 const engineSource = await readFile(new URL("../../static/js/player/engine.js", import.meta.url), "utf8");
 const mediaSessionSource = await readFile(new URL("../../static/js/player/media-session.js", import.meta.url), "utf8");
 const audiobookProgressSource = await readFile(new URL("../../static/js/player/audiobook-progress.js", import.meta.url), "utf8");
+const runtimeSource = await readFile(new URL("../../static/js/player/runtime.js", import.meta.url), "utf8");
+const queueSnapshotSource = await readFile(new URL("../../static/js/player/queue-snapshot.js", import.meta.url), "utf8");
 
 async function flush(rounds = 3) {
   for (let i = 0; i < rounds; i += 1) await new Promise(setImmediate);
@@ -56,6 +58,9 @@ function createRuntimePage({
   engineOptions = {},
   mediaSession = false,
   localStorage = null,
+  // "player": queue-snapshot.js + runtime.js を sandbox へ読み込む (最終キュー snapshot のテスト用)。
+  // "runtime": runtime.js だけを読み込む (PlayerQueueSnapshot グローバルが無い環境のテスト用)。
+  runtimeScripts = null,
 } = {}) {
   const ops = [];
   const elements = [];
@@ -218,6 +223,12 @@ function createRuntimePage({
   if (mediaSessionSource) {
     vm.runInContext(mediaSessionSource, sandbox, { filename: "static/js/player/media-session.js" });
     vm.runInContext(audiobookProgressSource, sandbox, { filename: "static/js/player/audiobook-progress.js" });
+  }
+  if (runtimeScripts === "player" || runtimeScripts === "runtime") {
+    if (runtimeScripts === "player") {
+      vm.runInContext(queueSnapshotSource, sandbox, { filename: "static/js/player/queue-snapshot.js" });
+    }
+    vm.runInContext(runtimeSource, sandbox, { filename: "static/js/player/runtime.js" });
   }
 
   return {
@@ -665,4 +676,100 @@ test("MediaSession and AudiobookProgress integrate with the engine without UI ob
   progress.dispose();
   controller.dispose();
   assert.equal(page.mediaSessionStub.playbackState, "none");
+});
+
+test("runtime saves the queue snapshot on queuechange and trackchange after the 2s trailing throttle", async () => {
+  const storageData = new Map();
+  const storage = {
+    getItem(key) { return storageData.has(key) ? storageData.get(key) : null; },
+    setItem(key, value) { storageData.set(key, String(value)); },
+    removeItem(key) { storageData.delete(key); },
+  };
+  const page = createRuntimePage({ localStorage: storage, runtimeScripts: "player" });
+  const runtime = vm.runInContext("getAudioRuntime()", page.sandbox);
+  runtime.ensure();
+  const engine = runtime.engine;
+  assert.ok(engine, "the runtime lazily creates its own engine");
+  assert.ok(!storageData.has("dantalian_player_queue_v1"), "nothing is written before any event");
+
+  const fired = new Set();
+  const pendingThrottles = () => page.timers.filter(
+    (timer) => !timer.cleared && timer.ms === 2000 && !fired.has(timer),
+  );
+  const flushThrottle = () => {
+    const [timer] = pendingThrottles();
+    assert.ok(timer, "a 2s trailing throttle timer is scheduled");
+    fired.add(timer);
+    timer.fn();
+  };
+
+  engine.loadQueue(makeTracks(3));
+  assert.ok(!storageData.has("dantalian_player_queue_v1"), "queuechange does not write synchronously");
+  assert.equal(pendingThrottles().length, 1, "queuechange schedules one trailing timer");
+  await flush();
+  assert.equal(pendingThrottles().length, 1, "trackchange while pending does not schedule a second timer");
+
+  flushThrottle();
+  const snapshot = JSON.parse(storageData.get("dantalian_player_queue_v1"));
+  assert.equal(snapshot.entries.length, 3);
+  assert.equal(snapshot.index, 0);
+  assert.deepEqual(Object.keys(snapshot.entries[0].track).sort(),
+    ["disc_number", "file_hash", "id", "title", "track_number"]);
+
+  engine.appendQueue([{ track: { id: 99, title: "Extra", file_hash: "extra.wav", disc_number: 2, track_number: 99 } }]);
+  flushThrottle();
+  assert.equal(JSON.parse(storageData.get("dantalian_player_queue_v1")).entries.length, 4,
+    "the flush captures the latest queue");
+});
+
+test("runtime flushes the pending queue snapshot on pagehide and hidden visibilitychange", async () => {
+  const storageData = new Map();
+  const storage = {
+    getItem(key) { return storageData.has(key) ? storageData.get(key) : null; },
+    setItem(key, value) { storageData.set(key, String(value)); },
+    removeItem(key) { storageData.delete(key); },
+  };
+  const page = createRuntimePage({ localStorage: storage, runtimeScripts: "player" });
+  const runtime = vm.runInContext("getAudioRuntime()", page.sandbox);
+  runtime.ensure();
+  const engine = runtime.engine;
+
+  engine.loadQueue(makeTracks(2));
+  page.windowTarget.dispatchEvent(new Event("pagehide"));
+  assert.equal(JSON.parse(storageData.get("dantalian_player_queue_v1")).entries.length, 2,
+    "pagehide flushes without waiting for the throttle");
+
+  engine.appendQueue([{ track: { id: 99, title: "Extra", file_hash: "extra.wav", disc_number: 2, track_number: 99 } }]);
+  assert.equal(JSON.parse(storageData.get("dantalian_player_queue_v1")).entries.length, 2,
+    "the throttled write has not happened yet");
+  page.setHidden(true);
+  assert.equal(JSON.parse(storageData.get("dantalian_player_queue_v1")).entries.length, 3,
+    "visibilitychange to hidden flushes the pending snapshot");
+
+  engine.loadQueue([]);
+  page.windowTarget.dispatchEvent(new Event("pagehide"));
+  assert.equal(JSON.parse(storageData.get("dantalian_player_queue_v1")).entries.length, 3,
+    "an empty queue never overwrites the snapshot");
+});
+
+test("the runtime engine works unchanged when the PlayerQueueSnapshot global is absent", async () => {
+  const storageData = new Map();
+  const storage = {
+    getItem(key) { return storageData.has(key) ? storageData.get(key) : null; },
+    setItem(key, value) { storageData.set(key, String(value)); },
+    removeItem(key) { storageData.delete(key); },
+  };
+  const page = createRuntimePage({ localStorage: storage, runtimeScripts: "runtime" });
+  const runtime = vm.runInContext("getAudioRuntime()", page.sandbox);
+  runtime.ensure();
+  const engine = runtime.engine;
+  assert.ok(engine);
+
+  engine.loadQueue(makeTracks(2));
+  await flush();
+  assert.equal(page.timers.filter((timer) => !timer.cleared && timer.ms === 2000).length, 0,
+    "no snapshot timer is scheduled");
+  page.windowTarget.dispatchEvent(new Event("pagehide"));
+  page.setHidden(true);
+  assert.equal(storageData.size, 0, "nothing is written without the snapshot module");
 });
