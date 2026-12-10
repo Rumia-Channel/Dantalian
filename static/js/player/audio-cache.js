@@ -6,6 +6,8 @@ const AUDIO_CACHE_DB_VERSION = 1;
 const AUDIO_CACHE_STORE = "tracks";
 const AUDIO_CACHE_MANIFEST_KEY = "dantalian_audio_cache_manifest_v2";
 const AUDIO_CACHE_FETCH_TIMEOUT_MS = 120_000;
+const AUDIO_PREFETCH_FETCH_TIMEOUT_MS = 30_000;
+const AUDIO_PREFETCH_MAX_TRACK_BYTES = 64 * 1024 * 1024;
 
 let audioCacheDbPromise = null;
 
@@ -154,7 +156,7 @@ function audioCacheIsEncodedResponse(response, fileHash, format) {
     }
 }
 
-async function fetchAudioCacheCandidate(url) {
+async function fetchAudioCacheCandidate(url, timeoutMs = AUDIO_CACHE_FETCH_TIMEOUT_MS) {
     if (typeof AbortController === "undefined") {
         return fetch(url, {
             cache: "no-store",
@@ -163,7 +165,7 @@ async function fetchAudioCacheCandidate(url) {
     }
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), AUDIO_CACHE_FETCH_TIMEOUT_MS);
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
         return await fetch(url, {
             cache: "no-store",
@@ -254,6 +256,40 @@ async function cacheAudioTrack(track, context = {}) {
         return { ok: false, error: "このブラウザは省データ再生の圧縮音声を再生できません" };
     }
     return { ok: false, error: lastError?.message || "再生可能な音声を取得できませんでした" };
+}
+
+// 次曲先読み専用に音声本体をメモリ上の Blob URL として取得する。
+// 明示キャッシュではないため IndexedDB へは書き込まず、世代交代時は objectURL の解放に任せる。
+async function fetchAudioPrefetchSource(track) {
+    const fileHash = String(track?.file_hash || "");
+    if (!fileHash || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return null;
+
+    const playability = await fetchAudioPlayabilityCached(track, audioTrackExtension(track));
+    for (const candidate of audioCacheCandidates(track, playability)) {
+        if (candidate.format !== "original" && !audioVariantCanPlay(candidate.format)) continue;
+        const knownSize = Number(playability?.[candidate.format]?.size_bytes);
+        if (Number.isFinite(knownSize) && knownSize > AUDIO_PREFETCH_MAX_TRACK_BYTES) continue;
+
+        try {
+            const response = await fetchAudioCacheCandidate(candidate.url, AUDIO_PREFETCH_FETCH_TIMEOUT_MS);
+            if (!response.ok) continue;
+            // エンコード失敗時のAPIは原音へリダイレクトするため、opus/aacとして採用しない。
+            if (candidate.format !== "original" && !audioCacheIsEncodedResponse(response, fileHash, candidate.format)) {
+                continue;
+            }
+
+            const blob = await response.blob();
+            if (!blob || !blob.size) continue;
+            return {
+                url: URL.createObjectURL(blob),
+                format: candidate.format,
+                size: blob.size,
+            };
+        } catch {
+            // 次の候補を試す。先読みは失敗しても再生側が通常のネットワーク候補へ落ちる。
+        }
+    }
+    return null;
 }
 
 async function cacheAudioAlbum(cd, onProgress) {
