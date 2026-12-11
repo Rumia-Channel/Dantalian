@@ -66,10 +66,10 @@ const SPA_NAV_PATHS = new Set([
     "/edit/",
     "/manage",
     "/manage/",
+    "/reader",
+    "/reader/",
 ]);
 
-// 読書ページ本体へのナビゲーション (ランチャー URL)。
-const READER_NAV_PATHS = new Set(["/reader", "/reader/"]);
 // Bibi スタンドアロンページ (ホストエントリ)。
 const BIBI_HOST_PAGE = "/vendor/bibi/dantalian.html";
 
@@ -81,7 +81,9 @@ const BIBI_HOST_PAGE = "/vendor/bibi/dantalian.html";
 const SHELL_LAZY_ASSETS = [
     "/js/pages/catalogue.js", "/js/pages/music.js", "/js/pages/authors.js",
     "/js/pages/register.js", "/js/pages/edit.js", "/js/pages/manage.js",
-    "/js/pages/licenses.js",
+    "/js/pages/licenses.js", "/js/pages/reader.js",
+    "/js/reader/managed-embedded-adapter.js", "/css/reader-embed.css",
+    "/js/reader-launch.js",
     "/js/reader/adapter.js", "/js/reader/controller.js", "/js/reader/standalone-adapter.js",
     "/js/audio-preprocessor.js", "/js/book-grid.js", "/js/book-links.js", "/js/borrowers.js",
     "/js/detail.js", "/js/edit/book-files.js", "/js/edit/copies.js", "/js/edit/main.js",
@@ -277,19 +279,6 @@ self.addEventListener("install", (event) => {
         const html = await shell.clone().text();
         const urls = new Set();
         collectShellAssetUrls(html, urls);
-        // 読書ランチャーの html からも資産を集める。auth.js / reader-launch.js / reader.js
-        // は "/" には現れないため、ここを外すと App Shell 更新直後の完全オフラインで
-        // 読書ページが開けなくなる。html 本体の保存は activate で行う (install で
-        // 書いても activate の世代メタ初期化で消されてしまう)。取得失敗では
-        // インストールを壊さず、資産抽出だけ諦める。
-        let readerHtml = null;
-        try {
-            const fetched = await fetch("/reader", { cache: "reload" });
-            if (fetched.ok) readerHtml = await fetched.text();
-        } catch {
-            readerHtml = null;
-        }
-        if (readerHtml) collectShellAssetUrls(readerHtml, urls);
         const cache = await caches.open(SHELL_CACHE);
         await Promise.all(Array.from(urls, async (url) => {
             const asset = await fetch(url, { cache: "reload" });
@@ -359,22 +348,6 @@ self.addEventListener("activate", (event) => {
             }));
         }
         await syncReaderCacheGeneration();
-        // 読書ランチャーの html をリーダーキャッシュへ。世代メタの初期化でキャッシュが
-        // 作り直されるため install ではなくここで書く (/reader と /reader/ はパスが
-        // 別扱いなので両方のキーに置く)。失敗しても activate は壊さない。
-        try {
-            const readerDoc = await fetch("/reader", { cache: "reload" });
-            if (readerDoc.ok) {
-                const readerCache = await caches.open(READER_CACHE);
-                const readerUrl = new URL("/reader", self.location.origin).href;
-                // put は body を消費するため、2 キー分は事前に clone しておく。
-                const readerDocForSlash = readerDoc.clone();
-                await readerCache.put(readerUrl, readerDoc);
-                await readerCache.put(`${readerUrl}/`, readerDocForSlash);
-            }
-        } catch {
-            // オフライン等では諦め、次のオンラインアクセス時のキャッシュに委ねる。
-        }
         await self.clients.claim();
     })());
 });
@@ -401,13 +374,6 @@ self.addEventListener("fetch", (event) => {
     // Bibi スタンドアロンページ: network-first (成功でキャッシュ更新、失敗でキャッシュ)。
     if (url.pathname === BIBI_HOST_PAGE) {
         // 起動 URL は書籍ごとにクエリが異なるため、オフライン時はクエリを無視して探す。
-        event.respondWith(networkFirst(request, READER_CACHE, { ignoreSearch: true }));
-        return;
-    }
-
-    // 読書ページ本体へのナビゲーション: network-first (SPA ナビゲーションと同じ構造)。
-    // こちらも book= などのクエリを無視してフォールバックする。
-    if (request.mode === "navigate" && READER_NAV_PATHS.has(url.pathname)) {
         event.respondWith(networkFirst(request, READER_CACHE, { ignoreSearch: true }));
         return;
     }

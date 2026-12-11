@@ -348,6 +348,11 @@
     }
 
     function boot() {
+        // SPA の Managed Embedded (iframe) 内では起動しない。iframe 内でミニプレイヤーを
+        // 立てると、ホスト SPA のプレイヤーと別の音声要素・Media Session が競合する。
+        // 埋め込み時の音声はホスト側の永続プレイヤーが担う (preservesAudio)。
+        const win = readerPlayerWindow();
+        if (win && win.self !== win.top) return;
         const doc = readerPlayerDocument();
         if (doc && doc.readyState === "loading") {
             doc.addEventListener("DOMContentLoaded", () => start(), { once: true });

@@ -4,11 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
-    let html_files = [
-        "static/index.html",
-        "static/reader/index.html",
-        "static/licenses/index.html",
-    ];
+    let html_files = ["static/index.html", "static/licenses/index.html"];
 
     let css_files = [
         "static/css/base.css",
@@ -24,7 +20,7 @@ fn main() {
         "static/css/music.css",
         "static/css/playlist.css",
         "static/css/licenses.css",
-        "static/css/reader.css",
+        "static/css/reader-embed.css",
         "static/css/reader-player.css",
         "static/css/app-shell.css",
     ];
@@ -53,9 +49,9 @@ fn main() {
         "static/js/detail.js",
         "static/js/book-links.js",
         "static/js/reader-launch.js",
-        "static/js/reader.js",
         "static/js/reader/adapter.js",
         "static/js/reader/standalone-adapter.js",
+        "static/js/reader/managed-embedded-adapter.js",
         "static/js/reader/controller.js",
         "static/js/reader-preferences.js",
         "static/js/reader-preferences-bibi.js",
@@ -99,6 +95,7 @@ fn main() {
         "static/js/pages/edit.js",
         "static/js/pages/manage.js",
         "static/js/pages/licenses.js",
+        "static/js/pages/reader.js",
         "static/js/theme.js",
         "static/js/pwa.js",
         "static/sw.js",

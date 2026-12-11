@@ -9,6 +9,7 @@ const source = await readFile(sourceUrl, "utf8");
 const ORIGIN = "https://dantalian.test";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const READER_CACHE = "dantalian-reader-assets";
+const SHELL_CACHE = "dantalian-shell-ASSET_VERSION";
 const API_CACHE = "dantalian-api-cache";
 const IMAGES_CACHE = "dantalian-images";
 const CACHED_AT_HEADER = "X-Dantalian-Cached-At";
@@ -162,7 +163,9 @@ test("reader assets with a content-hash version are cache-first", async () => {
       hits += 1;
       return new Response(`body of ${url}`);
     },
-    clients: new Map([["reader-client", { url: `${ORIGIN}/reader/?book=1` }]]),
+    // SPA 統合後は /reader/ が SPA クライアントになるため、内容ハッシュ付き資産を
+    // キャッシュ優先で引くのは Bibi 配布ページ (iframe) 内のクライアントだけになる。
+    clients: new Map([["reader-client", { url: `${ORIGIN}/vendor/bibi/dantalian.html?book=1` }]]),
   });
   const asset = `${ORIGIN}/js/epub-cache.js?v=${"a".repeat(64)}`;
   const first = await fireFetch(sw, { url: asset });
@@ -176,7 +179,7 @@ test("reader assets with a content-hash version are cache-first", async () => {
   assert.equal(await (await second.responsePromise).text(), `body of ${asset}`);
   assert.equal(hits, 1);
 
-  // 読書ページクライアントからの要求も同じ扱い。
+  // Bibi ページ (iframe) のクライアントからの要求も同じ扱い。
   const fromReader = await fireFetch(sw, { url: `${ORIGIN}/js/narou-client.js?v=${"b".repeat(64)}`, clientId: "reader-client" });
   assert.equal(fromReader.responded, true);
   assert.equal((await fromReader.responsePromise).status, 200);
@@ -236,34 +239,33 @@ test("dantalian.html is network-first and falls back to the cache", async () => 
   assert.equal(await (await fresh.responsePromise).text(), `<!doctype html>host entry ${url}`);
 });
 
-test("/reader navigation is network-first with a cache fallback", async () => {
+test("/reader navigation is network-first with an offline shell fallback", async () => {
   let offline = false;
   const sw = loadServiceWorker({
     network: (url) => {
       if (offline) throw networkError();
-      return new Response(`<html>reader ${url}`);
+      return new Response(`<html>shell ${url}`);
     },
   });
   const url = `${ORIGIN}/reader/?narou=1`;
   const first = await fireFetch(sw, { url, mode: "navigate" });
   assert.equal(first.responded, true);
-  assert.equal(await (await first.responsePromise).text(), `<html>reader ${url}`);
-  const cache = await sw.sandbox.caches.open(READER_CACHE);
-  assert.ok(await cache.match(url), "the successful navigation is cached");
+  assert.equal(await (await first.responsePromise).text(), `<html>shell ${url}`);
 
+  // /reader は SPA ルートに統合された。オフライン時は "/" のシェルキャッシュへ
+  // フォールバックする (書籍ごとのクエリはクライアント側で処理される)。
+  const shellCache = await sw.sandbox.caches.open(SHELL_CACHE);
+  await shellCache.put("/", new Response("<html>app shell"));
   offline = true;
   const second = await fireFetch(sw, { url, mode: "navigate" });
   assert.equal(second.responded, true);
-  assert.equal(await (await second.responsePromise).text(), `<html>reader ${url}`);
+  assert.equal(await (await second.responsePromise).text(), "<html>app shell");
 
-  // クエリが違っても同じパスならオフライン時はキャッシュした html で開ける
-  // (html は書籍ごとに同一で、book= はクライアント側で処理される)。
+  // クエリが違っても末尾スラッシュ無しでも、シェルがキャッシュ済みなら開ける。
   const otherBook = await fireFetch(sw, { url: `${ORIGIN}/reader/?narou=2`, mode: "navigate" });
   assert.equal((await otherBook.responsePromise).status, 200, "cross-query offline fallback");
-
-  // 末尾スラッシュ無しは別パス。未キャッシュ + オフラインは 503。
   const bare = await fireFetch(sw, { url: `${ORIGIN}/reader`, mode: "navigate" });
-  assert.equal((await bare.responsePromise).status, 503);
+  assert.equal((await bare.responsePromise).status, 200, "slash-less offline fallback");
 });
 
 test("allowlisted API GETs are network-first with an offline cache", async () => {
@@ -359,11 +361,11 @@ test("activate wipes the reader cache when the version differs", async () => {
 
   const fresh = await sw.sandbox.caches.open(READER_CACHE);
   const keys = await fresh.keys();
-  // 前世代の資産は消えるが、世代メタの初期化「後」に読書ランチャーの html が
-  // 入り直す (install で書くとこの wipe に消されるため activate で書く設計)。
+  // 前世代の資産は消え、世代メタだけが書き直される。
+  // (/reader は SPA シェルに統合されたため、リーダーキャッシュへの html 補充はもうない。
+  //   Bibi 配布物は次のオンライン利用でランタイム経路から再取得される。)
   assert.ok(!keys.includes(`${ORIGIN}/vendor/bibi/resources/scripts/bibi.js`), "stale assets are wiped");
-  assert.ok(keys.includes(`${ORIGIN}/reader`), "the reader html is refilled after the wipe");
-  assert.ok(keys.includes(`${ORIGIN}/reader/`));
+  assert.equal(keys.length, 1, "only the version meta is written back");
   assert.equal(await (await fresh.match(READER_META_URL)).text(), "ASSET_VERSION");
 });
 
@@ -374,7 +376,7 @@ test("activate initializes or keeps the reader cache version meta", async () => 
   const emptyCache = await empty.sandbox.caches.open(READER_CACHE);
   const emptyKeys = await emptyCache.keys();
   assert.ok(emptyKeys.includes(READER_META_URL));
-  assert.ok(emptyKeys.includes(`${ORIGIN}/reader`), "activate fills the reader html");
+  assert.equal(emptyKeys.length, 1, "an empty cache gains only the version meta");
   assert.equal(await (await emptyCache.match(READER_META_URL)).text(), "ASSET_VERSION");
 
   // バージョンが一致していれば資産を保持する。
@@ -384,8 +386,8 @@ test("activate initializes or keeps the reader cache version meta", async () => 
   await keptCache.put(`${ORIGIN}/vendor/bibi/resources/scripts/bibi.js`, new Response("asset"));
   await fireActivate(kept);
   const keptAfter = await kept.sandbox.caches.open(READER_CACHE);
-  // メタ + bibi.js + 読書ランチャー html (2 キー) が残る。
-  assert.equal((await keptAfter.keys()).length, 4);
+  // メタ + bibi.js が残る。
+  assert.equal((await keptAfter.keys()).length, 2);
 });
 
 test("cached entries are stored with the cached-at header", async () => {
@@ -442,14 +444,6 @@ test("install precaches the shell html, its assets and the SPA's lazy assets", a
           { "X-Dantalian-Asset-Version": VERSION },
         );
       }
-      if (url === "/reader" || url === `${ORIGIN}/reader`) {
-        return basicResponse(
-          `<!doctype html><script src="/js/auth.js?v=${VERSION}"></script>`
-            + `<script src="/js/reader-launch.js?v=${VERSION}"></script>`
-            + `<script src="/js/reader.js?v=${VERSION}"></script>`,
-          { "X-Dantalian-Asset-Version": VERSION },
-        );
-      }
       return basicResponse(`asset ${url}`, { "X-Dantalian-Asset-Version": VERSION });
     },
   });
@@ -475,19 +469,10 @@ test("install precaches the shell html, its assets and the SPA's lazy assets", a
   // 失敗・バージョン不一致の遅延資産はキャッシュに入れず、インストールも壊さない。
   assert.ok(!keys.includes(`${ORIGIN}/js/settings-manage.js?v=${VERSION}`));
   assert.ok(!keys.includes(`${ORIGIN}/js/series.js?v=${VERSION}`));
-  // "/reader" の html にだけ現れる読書ランチャー系も install 時に先読みされる。
-  assert.ok(keys.includes(`${ORIGIN}/js/auth.js?v=${VERSION}`), "auth.js must be precached");
+  // 読書画面は SPA ルートに統合された。遅延資産としてリーダー系モジュールが
+  // install 時に先読みされる (/reader はシェルそのものを返すため html の別途保存はない)。
+  assert.ok(keys.includes(`${ORIGIN}/js/pages/reader.js?v=${VERSION}`), "reader page module must be precached");
+  assert.ok(keys.includes(`${ORIGIN}/js/reader/managed-embedded-adapter.js?v=${VERSION}`));
   assert.ok(keys.includes(`${ORIGIN}/js/reader-launch.js?v=${VERSION}`));
-  assert.ok(keys.includes(`${ORIGIN}/js/reader.js?v=${VERSION}`));
-
-  // html 本体は install ではなく activate (世代メタ初期化の後) でリーダーキャッシュへ入る。
-  const readerCache = sw.stores.get(READER_CACHE);
-  assert.ok(!readerCache || !(await readerCache.keys()).includes(`${ORIGIN}/reader`),
-    "install must not write the reader html (activate would wipe it)");
-  await fireActivate(sw);
-  const filled = sw.stores.get(READER_CACHE);
-  assert.ok(filled, "the reader cache must exist after activate");
-  const readerKeys = await filled.keys();
-  assert.ok(readerKeys.includes(`${ORIGIN}/reader`), "activate precaches the reader html");
-  assert.ok(readerKeys.includes(`${ORIGIN}/reader/`), "the trailing-slash variant is cached too");
+  assert.ok(keys.includes(`${ORIGIN}/css/reader-embed.css?v=${VERSION}`));
 });

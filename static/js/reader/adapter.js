@@ -122,8 +122,8 @@ export function buildReaderLaunchUrl(request, options = {}) {
     return url.pathname + url.search + url.hash;
 }
 
-// Bibi ページ (/vendor/bibi/dantalian.html) のクエリ。ランチャー (static/js/reader.js)
-// と同じ形の URLSearchParams を返す。Bibi 自体は変更していない。
+// Bibi ページ (/vendor/bibi/dantalian.html) のクエリ。旧ランチャーと同じ形の
+// URLSearchParams を返す。Bibi 自体は変更していない。
 export function buildBibiParameters(fields) {
     return new URLSearchParams({
         book: fields.book,

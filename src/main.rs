@@ -19,11 +19,6 @@ use tracing_subscriber::EnvFilter;
 const ASSET_VERSION: &str = env!("ASSET_VERSION");
 const GENERATED_LICENSE_HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/licenses.html"));
 
-fn serve_html(path: &str) -> Html<String> {
-    let html = std::fs::read_to_string(path).unwrap_or_else(|_| "Page not found".to_string());
-    Html(html.replace("ASSET_VERSION", ASSET_VERSION))
-}
-
 async fn serve_app_shell() -> impl IntoResponse {
     (
         [
@@ -32,10 +27,6 @@ async fn serve_app_shell() -> impl IntoResponse {
         ],
         Html(include_str!("../static/index.html").replace("ASSET_VERSION", ASSET_VERSION)),
     )
-}
-
-async fn serve_reader() -> Html<String> {
-    serve_html("static/reader/index.html")
 }
 
 async fn serve_licenses() -> Html<String> {
@@ -226,8 +217,8 @@ async fn main() {
         .route("/", axum::routing::get(serve_app_shell))
         .route("/books", axum::routing::get(serve_app_shell))
         .route("/books/", axum::routing::get(serve_app_shell))
-        .route("/reader", axum::routing::get(serve_reader))
-        .route("/reader/", axum::routing::get(serve_reader))
+        .route("/reader", axum::routing::get(serve_app_shell))
+        .route("/reader/", axum::routing::get(serve_app_shell))
         .route("/register", axum::routing::get(serve_app_shell))
         .route("/register/", axum::routing::get(serve_app_shell))
         .route("/manage", axum::routing::get(serve_app_shell))

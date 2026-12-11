@@ -163,7 +163,7 @@ for (const sourceFile of sourceFiles.filter((file) => file.endsWith(".html"))) {
 // 既知の SPA ルートへ共通 App Shell (static/index.html) を配置する。
 // 存在しない API や静的アセットへ App Shell を誤配信しないため、ワイルドカードフォールバックは使わない。
 const appShellHtml = await readFile(join(outputDir, "index.html"), "utf8");
-const spaRouteDirs = ["books", "music", "authors", "register", "edit", "manage"];
+const spaRouteDirs = ["books", "music", "authors", "register", "edit", "manage", "reader"];
 for (const dir of spaRouteDirs) {
     const routeDir = join(outputDir, dir);
     await mkdir(routeDir, { recursive: true });

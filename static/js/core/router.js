@@ -25,10 +25,14 @@ export const SPA_ROUTES = Object.freeze([
     Object.freeze({ path: "/edit/", alias: "/edit", name: "edit", view: "edit", nav: "edit", mode: null, title: "Dantalian - 編集" }),
     Object.freeze({ path: "/manage/", alias: "/manage", name: "manage", view: "manage", nav: "manage", mode: null, title: "Dantalian - 管理" }),
     Object.freeze({ path: "/licenses/", alias: "/licenses", name: "licenses", view: "licenses", nav: "licenses", mode: null, title: "Dantalian - ライセンス" }),
+    Object.freeze({ path: "/reader/", alias: "/reader", name: "reader", view: "reader", nav: null, mode: null, title: "Dantalian - 読書" }),
 ]);
 
-// ネイティブページ (リーダー) と静的アセット。SPA で横取りせずサーバーへ通常遷移させる。
+// 静的アセットと API。SPA で横取りせずサーバーへ通常遷移させる。
 // /api/* を含め、データ取得やダウンロードを SPA が握らないようにする。
+// 読書画面は SPA ルートに統合済み (Managed Embedded) だが、/reader 以下の不定パスは
+// SPA に存在しないため通常遷移のまま残す (/reader・/reader/ のみ matchRoute が先に
+// SPA ルートへ解決する)。Bibi 配布物 (/vendor/bibi/dantalian.html) への直接遷移も同様。
 const NON_SPA_PREFIXES = Object.freeze([
     "/reader",
     "/api/",

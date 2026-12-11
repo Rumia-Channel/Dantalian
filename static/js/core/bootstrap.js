@@ -15,6 +15,7 @@ const ROUTE_MODULE_PATHS = Object.freeze({
     edit: "/js/pages/edit.js",
     manage: "/js/pages/manage.js",
     licenses: "/js/pages/licenses.js",
+    reader: "/js/pages/reader.js",
 });
 
 function renderNotifications(container, notifications, uploads, actionHandlers) {
