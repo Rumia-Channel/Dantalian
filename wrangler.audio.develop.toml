@@ -14,7 +14,8 @@ PROCESSOR_API_BASE_URL = "__PROCESSOR_API_BASE_URL__"
 class_name = "AudioProcessorContainer"
 image = "container/Dockerfile"
 instance_type = "standard-1"
-image_build_context = "."
+image_build_context = "container/dist"
+image_vars = { PROCESSOR_SOURCE = "prebuilt" }
 max_instances = 4
 
 [durable_objects]
