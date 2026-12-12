@@ -11,9 +11,7 @@
 //   /reader/?narou=<id>[&entry=start|end][&from=<return path>]
 // 判定・解決・URL 組み立ては /js/reader-launch.js (ReaderLaunch) を再利用する。
 //
-// シリーズ間ナビゲーション (bibi:managed-host:navigate) は router の通常遷移に
-// 乗せる。クエリが変われば router はページを再マウントするため、次巻の解決・
-// 旧 iframe 破棄・新 iframe 生成はすべて通常の遷移ライフサイクルで処理される。
+// 巻移動ではホストを維持し、次の Managed Embedded セッションが開いてから切り替える。
 
 import { RouteScope } from "../core/lifecycle.js";
 import { loadStyles, loadClassicScript } from "../core/assets.js";
@@ -72,10 +70,7 @@ async function acceptReaderNavigation(message, transaction, { launch, router }) 
     }
 
     if (!stillCurrent()) return false;
-    // 受理。履歴更新・次の書籍解決・旧 iframe 破棄・新 iframe 生成は
-    // router の遷移がまとめて処理する (クエリが変わるため必ず再マウントになる)。
-    void router.navigate(url.pathname + url.search);
-    return true;
+    return router.navigate(url.pathname + url.search + url.hash);
 }
 
 function renderStatus(container, { message, returnPath, returnLabel, loginUrl }) {
@@ -110,7 +105,7 @@ function renderStatus(container, { message, returnPath, returnLabel, loginUrl })
 }
 
 export async function mount(root, context) {
-    const scope = new RouteScope({ signal: context.signal });
+    const scope = new RouteScope();
     const services = context.services || {};
     const router = services.router || context.router;
 
@@ -119,7 +114,7 @@ export async function mount(root, context) {
         loadClassicScript("/js/reader-launch.js"),
         loadClassicScript("/js/narou-client.js"),
     ]);
-    if (!scope.isActive()) {
+    if (context.signal?.aborted) {
         scope.dispose();
         return { dispose() {} };
     }
@@ -129,21 +124,13 @@ export async function mount(root, context) {
         throw new Error("読書ランチャーのヘルパーを読み込めませんでした。");
     }
 
-    const parameters = new URLSearchParams(context.search || window.location.search);
-    const requestedReturn = launch.normalizeRequestedReturn(parameters.get("from"));
-    const returnPath = launch.sanitizeReturnPath(requestedReturn, window.location.origin);
-    const returnLabel = launch.returnLabelForPath(new URL(returnPath, window.location.origin).pathname);
 
     // 全画面コンテナ。SPA のヘッダー・ボトムナビは覆い、プレイヤー (z-index 999+)
     // だけが上に重なる。読書に必要なのは音声操作とシリーズ案内で、それ以外の
     // シェル UI は読書中は不要。
     const container = root.ownerDocument.createElement("div");
     container.className = "reader-embed";
-    const frameMount = root.ownerDocument.createElement("div");
-    frameMount.className = "reader-embed-mount";
     root.replaceChildren(container);
-    container.appendChild(frameMount);
-    renderStatus(container, { message: "読書画面を開いています…" });
 
     // プレイヤーのミニバーが表示されている間は、その上端までしか iframe を
     // 広げない (Bibi のスライダー・メニューがバーの裏に隠れないように)。
@@ -164,6 +151,80 @@ export async function mount(root, context) {
     scope.interval(syncPlayerInset, PLAYER_INSET_POLL_MS);
     scope.on(window, "resize", syncPlayerInset);
 
+    let current = null;
+    let pending = null;
+    const retiring = new Set();
+
+    async function retire(session) {
+        retiring.add(session);
+        await session.close();
+        retiring.delete(session);
+    }
+
+    function updateRoute({ search, signal }) {
+        pending?.dispose();
+        const next = createSession(container, search, launch, router);
+        pending = next;
+        if (current) {
+            current.element.inert = true;
+            container.setAttribute("aria-busy", "true");
+        } else {
+            renderStatus(container, { message: "読書画面を開いています…" });
+        }
+        const active = () => pending === next && !signal?.aborted;
+        void next.open().then(() => {
+            if (!active()) return;
+            const previous = current;
+            current = next;
+            pending = null;
+            next.element.style.visibility = "";
+            container.removeAttribute("aria-busy");
+            container.querySelector(".reader-embed-status")?.remove();
+            if (previous) {
+                previous.element.style.visibility = "hidden";
+                void retire(previous);
+            }
+        }, error => {
+            if (!active()) return;
+            pending = null;
+            next.dispose();
+            if (current) void retire(current);
+            current = null;
+            container.removeAttribute("aria-busy");
+            next.showError(error);
+        });
+    }
+
+    updateRoute(context);
+    return {
+        updateRoute,
+        async prepareLeave() {
+            pending?.dispose();
+            pending = null;
+            const previous = current;
+            current = null;
+            if (previous) await retire(previous);
+        },
+        dispose() {
+            pending?.dispose();
+            current?.dispose();
+            for (const session of retiring) session.dispose();
+            scope.dispose();
+            container.remove();
+        },
+    };
+}
+
+function createSession(container, search, launch, router) {
+    const frameMount = container.ownerDocument.createElement("div");
+    frameMount.className = "reader-embed-mount";
+    // display:none では Bibi が初期レイアウトの寸法を測れない。
+    frameMount.style.visibility = "hidden";
+    container.appendChild(frameMount);
+    const parameters = new URLSearchParams(search ?? window.location.search);
+    const requestedReturn = launch.normalizeRequestedReturn(parameters.get("from"));
+    const returnPath = launch.sanitizeReturnPath(requestedReturn, window.location.origin);
+    const returnLabel = launch.returnLabelForPath(new URL(returnPath, window.location.origin).pathname);
     const bookId = parameters.get("book");
     const narouId = parameters.get("narou");
     const fileId = parameters.get("file");
@@ -214,28 +275,24 @@ export async function mount(root, context) {
         acceptNavigation: (message, transaction) => acceptReaderNavigation(message, transaction, { launch, router }),
     });
 
-    // open はバックグラウンドで進める。iframe の読み込みと handshake を待っていると
-    // 画面遷移そのものが止まるため、ステータス表示を先に返して非同期で開く。
-    void adapter.open(request).then(() => {
-        if (!scope.isActive()) return;
-        const status = container.querySelector(".reader-embed-status");
-        if (status) status.remove();
-    }).catch((error) => {
-        if (!scope.isActive()) return;
-        const loginUrl = launch.narouLoginUrl(window.narouClient, error);
-        renderStatus(container, {
-            message: `本を開けませんでした。${error && error.message ? error.message : error}`,
-            returnPath,
-            returnLabel,
-            loginUrl: loginUrl || null,
-        });
-    });
-
     return {
+        element: frameMount,
+        open: () => adapter.open(request),
+        async close() {
+            await adapter.close();
+            this.dispose();
+        },
         dispose() {
             adapter.dispose();
-            scope.dispose();
-            container.remove();
+            frameMount.remove();
+        },
+        showError(error) {
+            renderStatus(container, {
+                message: `本を開けませんでした。${error?.message ?? error}`,
+                returnPath,
+                returnLabel,
+                loginUrl: launch.narouLoginUrl(window.narouClient, error),
+            });
         },
     };
 }

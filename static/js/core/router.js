@@ -542,13 +542,26 @@ export class SpaRouter {
             this._replaceState(this._buildState(target.path, { index: state?.index }), target.path + target.search + target.hash);
         }
 
-        const task = () => this._enter(scope, target);
-        const transition = this._startTransitionIfAllowed(task);
+        const handle = this._activeHandle;
+        const update = !options.revalidate && target.route === this.currentRoute && handle?.updateRoute;
         let committed;
-        if (transition) {
-            committed = await transition.updateCallbackDone.then(() => true, () => false);
+        if (update) {
+            // The handle owns its lifetime; only the previous request was cancelled.
+            handle.updateRoute({ ...info, signal: scope.signal });
+            this._commit(target, null, handle);
+            committed = true;
         } else {
-            committed = await task();
+            if (handle?.prepareLeave) {
+                // A traversal back to this URL while closing must reopen the view.
+                this._currentSearch = null;
+                await handle.prepareLeave();
+                if (scope.aborted) return false;
+            }
+            const task = () => this._enter(scope, target);
+            const transition = this._startTransitionIfAllowed(task);
+            committed = transition
+                ? await transition.updateCallbackDone.then(() => true, () => false)
+                : await task();
         }
         if (!committed) return false;
         this.dirty = false;

@@ -586,6 +586,35 @@ test("popstate renders the entry from history without adding a new one", async (
   assert.equal(page.body.getAttribute("data-active-nav"), "music");
 });
 
+test("reader traversal keeps the host and waits for position saving before leaving", async () => {
+  const page = createPage();
+  const module = await loadModule(page);
+  const events = [];
+  let finish;
+  const saved = new Promise(resolve => { finish = resolve; });
+  page.window.mount = (_, context) => {
+    events.push("mount " + context.search);
+    return {
+      updateRoute(next) { events.push("update " + next.search); },
+      prepareLeave() { events.push("save"); return saved; },
+      dispose() { events.push("dispose"); },
+    };
+  };
+  const router = buildRouter(module, page);
+  router.start();
+  await router.navigate("/reader/?book=1");
+  await router.navigate("/reader/?book=2");
+  page.pop();
+  await flush();
+  page.pop();
+  await flush();
+  assert.deepEqual(events, ["mount ?book=1", "update ?book=2", "update ?book=1", "save"]);
+  finish();
+  await flush();
+  assert.deepEqual(events.slice(-2), ["dispose", "mount "]);
+  assert.equal(router.currentRoute.name, "home");
+});
+
 test("rapid navigation cancels the previous scope and stale renders never commit", async () => {
   const page = createPage();
   const module = await loadModule(page);

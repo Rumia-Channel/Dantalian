@@ -15,6 +15,18 @@
     flex-direction: column;
 }
 
+.reader-embed[aria-busy="true"]::after {
+    content: "読書画面を開いています…";
+    position: absolute;
+    top: 1rem;
+    align-self: center;
+    padding: 0.5rem 1rem;
+    border-radius: 0.5rem;
+    background: var(--color-bg-body, #101216);
+    color: var(--color-text, #e8e8e8);
+    z-index: 1;
+}
+
 .reader-embed-mount {
     position: absolute;
     inset: 0;
