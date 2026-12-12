@@ -19,8 +19,30 @@ function readerUrl(kind = 'narou') {
     if (kind !== 'narou') url.searchParams.set('book-key', 'book:1');
     return url.href;
 }
+function bibiReady() {
+    return () => window.Bibi?.API?.getState().status === 'ready' && Bibi.API.getState().operable;
+}
+
+async function readerFrames(target) {
+    const deadline = Date.now() + 20000;
+    while (Date.now() < deadline) {
+        const readers = target.frames().filter(frame => frame.url().includes('dantalian.html'));
+        if (readers.length) return readers;
+        await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    return [];
+}
+
 async function ready(target = page) {
-    await target.waitForFunction(() => window.Bibi?.API?.getState().status === 'ready' && Bibi.API.getState().operable, { timeout: 20000 });
+    // Reader pages own Bibi directly; the SPA owns it inside a managed iframe.
+    // Neither host page defines Bibi, so resolve page targets to child frames.
+    if (typeof target.frames === "function") {
+        const frames = await readerFrames(target);
+        assert.notEqual(frames.length, 0, 'timed out before a Bibi frame existed');
+        await Promise.all(frames.map(frame => frame.waitForFunction(bibiReady(), { timeout: 20000 })));
+        return;
+    }
+    await target.waitForFunction(bibiReady(), { timeout: 20000 });
 }
 async function contents(target = page) {
     return (await Promise.all(target.frames().map(frame => frame.locator('body').innerText().catch(() => '')))).join('\n');
@@ -277,7 +299,10 @@ test('reader launch from the catalogue retains the filtered return URL', async (
         await page.goto(fixture.origin + '/books?q=Immutable&view=grid');
         await page.locator('#book-grid').getByText('Immutable S3 EPUB', { exact: true }).click({ timeout: 5000 });
         await ready();
-        assert.equal(new URL(page.url()).searchParams.get('host-return-to'), '/books/?q=Immutable&view=grid');
+        const reader = page.frames().find(frame => frame.url().includes('dantalian.html'));
+        assert.ok(reader, 'reader iframe');
+        assert.equal(new URL(reader.url()).searchParams.get('host-return-to'), '/books/?q=Immutable&view=grid');
+        assert.equal(new URL(page.url()).pathname, '/reader/');
         await page.goBack();
         await page.locator('#book-grid').getByText('Immutable S3 EPUB', { exact: true }).waitFor();
         assert.equal(new URL(page.url()).search, '?q=Immutable&view=grid');

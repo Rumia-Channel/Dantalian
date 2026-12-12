@@ -119,7 +119,7 @@ export async function startCacheFixture(port = 0) {
         try {
             let bytes = await fs.readFile(file);
             if (file.endsWith('.html') || url.pathname === '/sw.js') bytes = Buffer.from(bytes.toString().replaceAll('ASSET_VERSION', state.assetVersion));
-            const type = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' }[path.extname(file)] || 'application/octet-stream';
+            const type = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' }[path.extname(file)] || 'application/octet-stream';
             response.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Dantalian-Asset-Version': state.assetVersion });
             response.end(bytes);
         } catch { response.writeHead(404); response.end(); }
