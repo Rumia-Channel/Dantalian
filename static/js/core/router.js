@@ -25,10 +25,14 @@ export const SPA_ROUTES = Object.freeze([
     Object.freeze({ path: "/edit/", alias: "/edit", name: "edit", view: "edit", nav: "edit", mode: null, title: "Dantalian - 編集" }),
     Object.freeze({ path: "/manage/", alias: "/manage", name: "manage", view: "manage", nav: "manage", mode: null, title: "Dantalian - 管理" }),
     Object.freeze({ path: "/licenses/", alias: "/licenses", name: "licenses", view: "licenses", nav: "licenses", mode: null, title: "Dantalian - ライセンス" }),
+    Object.freeze({ path: "/reader/", alias: "/reader", name: "reader", view: "reader", nav: null, mode: null, title: "Dantalian - 読書" }),
 ]);
 
-// ネイティブページ (リーダー) と静的アセット。SPA で横取りせずサーバーへ通常遷移させる。
+// 静的アセットと API。SPA で横取りせずサーバーへ通常遷移させる。
 // /api/* を含め、データ取得やダウンロードを SPA が握らないようにする。
+// 読書画面は SPA ルートに統合済み (Managed Embedded) だが、/reader 以下の不定パスは
+// SPA に存在しないため通常遷移のまま残す (/reader・/reader/ のみ matchRoute が先に
+// SPA ルートへ解決する)。Bibi 配布物 (/vendor/bibi/dantalian.html) への直接遷移も同様。
 const NON_SPA_PREFIXES = Object.freeze([
     "/reader",
     "/api/",
@@ -538,13 +542,26 @@ export class SpaRouter {
             this._replaceState(this._buildState(target.path, { index: state?.index }), target.path + target.search + target.hash);
         }
 
-        const task = () => this._enter(scope, target);
-        const transition = this._startTransitionIfAllowed(task);
+        const handle = this._activeHandle;
+        const update = !options.revalidate && target.route === this.currentRoute && handle?.updateRoute;
         let committed;
-        if (transition) {
-            committed = await transition.updateCallbackDone.then(() => true, () => false);
+        if (update) {
+            // The handle owns its lifetime; only the previous request was cancelled.
+            handle.updateRoute({ ...info, signal: scope.signal });
+            this._commit(target, null, handle);
+            committed = true;
         } else {
-            committed = await task();
+            if (handle?.prepareLeave) {
+                // A traversal back to this URL while closing must reopen the view.
+                this._currentSearch = null;
+                await handle.prepareLeave();
+                if (scope.aborted) return false;
+            }
+            const task = () => this._enter(scope, target);
+            const transition = this._startTransitionIfAllowed(task);
+            committed = transition
+                ? await transition.updateCallbackDone.then(() => true, () => false)
+                : await task();
         }
         if (!committed) return false;
         this.dirty = false;

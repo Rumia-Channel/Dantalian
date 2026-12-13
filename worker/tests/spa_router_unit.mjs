@@ -348,10 +348,10 @@ function buildRouter(module, page, overrides = {}, extra = {}) {
 
 // ---------------------------------------------------------------- routes
 
-test("SPA_ROUTES exposes the eight shell routes with stable metadata", async () => {
+test("SPA_ROUTES exposes the nine shell routes with stable metadata", async () => {
   const module = await loadModule();
   const byPath = Object.fromEntries(module.SPA_ROUTES.map((route) => [route.path, route]));
-  assert.deepEqual(Object.keys(byPath), ["/", "/books/", "/music/", "/authors/", "/register/", "/edit/", "/manage/", "/licenses/"]);
+  assert.deepEqual(Object.keys(byPath), ["/", "/books/", "/music/", "/authors/", "/register/", "/edit/", "/manage/", "/licenses/", "/reader/"]);
 
   assert.deepEqual(
     { name: byPath["/"].name, view: byPath["/"].view, mode: byPath["/"].mode, nav: byPath["/"].nav },
@@ -370,6 +370,11 @@ test("SPA_ROUTES exposes the eight shell routes with stable metadata", async () 
     );
     assert.equal(byPath[path].alias, path.slice(0, -1), `${path} has a slash-less alias`);
   }
+  assert.deepEqual(
+    { name: byPath["/reader/"].name, view: byPath["/reader/"].view, mode: byPath["/reader/"].mode, nav: byPath["/reader/"].nav },
+    { name: "reader", view: "reader", mode: null, nav: null },
+  );
+  assert.equal(byPath["/reader/"].alias, "/reader", "the reader has a slash-less alias");
   for (const route of module.SPA_ROUTES) {
     assert.match(route.title, /^Dantalian - \S+$/, `${route.path} title`);
   }
@@ -385,9 +390,10 @@ test("matchRoute accepts canonical and slash-less forms only", async () => {
     ["/music/", "music"], ["/music", "music"], ["/authors/", "authors"], ["/authors", "authors"],
     ["/register/", "register"], ["/register", "register"], ["/edit/", "edit"], ["/edit", "edit"],
     ["/manage/", "manage"], ["/manage", "manage"], ["/licenses/", "licenses"], ["/licenses", "licenses"],
+    ["/reader/", "reader"], ["/reader", "reader"],
   ];
   for (const [path, name] of cases) assert.equal(matchRoute(path)?.name, name, path);
-  for (const path of ["/book", "/Books/", "/reader", "/reader/", "/api/books", "/licenses/x", "books", "/tracks", "/books//"]) {
+  for (const path of ["/book", "/Books/", "/reader/1", "/api/books", "/licenses/x", "books", "/tracks", "/books//"]) {
     assert.equal(matchRoute(path), null, `${JSON.stringify(path)} must not match`);
   }
   assert.equal(matchRoute("")?.name, "home", "an empty path is normalized to the root");
@@ -395,11 +401,11 @@ test("matchRoute accepts canonical and slash-less forms only", async () => {
 
 test("isSpaPath keeps native pages and static assets out of the SPA", async () => {
   const { isSpaPath } = await loadModule();
-  for (const path of ["/", "/books/", "/books", "/music", "/authors/", "/register/", "/edit/", "/manage/", "/licenses/", "/tracks", "/anything-else"]) {
+  for (const path of ["/", "/books/", "/books", "/music", "/authors/", "/register/", "/edit/", "/manage/", "/licenses/", "/reader", "/reader/", "/tracks", "/anything-else"]) {
     assert.equal(isSpaPath(path), true, path);
   }
   const excluded = [
-    "/reader", "/reader/", "/reader/index.html", "/READER/index.html",
+    "/reader/index.html", "/READER/index.html",
     "/vendor/bibi/x.js", "/api/books", "/api/", "/audio/a.mp3", "/images/c.webp", "/epubs/b.epub",
     "/wasm/p.wasm", "/css/base.css", "/js/app.js", "/fonts/f.woff2", "/icons/i.png",
     "/LICENSE", "/NOTICE", "/sw.js", "/manifest.webmanifest", "/favicon.svg",
@@ -578,6 +584,35 @@ test("popstate renders the entry from history without adding a new one", async (
   await flush();
   assert.equal(router.currentRoute.name, "music");
   assert.equal(page.body.getAttribute("data-active-nav"), "music");
+});
+
+test("reader traversal keeps the host and waits for position saving before leaving", async () => {
+  const page = createPage();
+  const module = await loadModule(page);
+  const events = [];
+  let finish;
+  const saved = new Promise(resolve => { finish = resolve; });
+  page.window.mount = (_, context) => {
+    events.push("mount " + context.search);
+    return {
+      updateRoute(next) { events.push("update " + next.search); },
+      prepareLeave() { events.push("save"); return saved; },
+      dispose() { events.push("dispose"); },
+    };
+  };
+  const router = buildRouter(module, page);
+  router.start();
+  await router.navigate("/reader/?book=1");
+  await router.navigate("/reader/?book=2");
+  page.pop();
+  await flush();
+  page.pop();
+  await flush();
+  assert.deepEqual(events, ["mount ?book=1", "update ?book=2", "update ?book=1", "save"]);
+  finish();
+  await flush();
+  assert.deepEqual(events.slice(-2), ["dispose", "mount "]);
+  assert.equal(router.currentRoute.name, "home");
 });
 
 test("rapid navigation cancels the previous scope and stale renders never commit", async () => {

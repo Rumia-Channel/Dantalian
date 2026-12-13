@@ -11,6 +11,9 @@ Bibi.preset({
     ],
     'extract-if-necessary': ['*'],
     'autostart': 'yes',
+    // iframe 埋め込みでもタップ待ちのカバーを出さず自動で開く (Managed Embedded 前提)。
+    'autostart-embedded': 'yes',
+    'start-embedded-in-new-window': 'no',
     'accept-pdf': 'yes',
     'resume-from-last-position': 'yes',
     'keep-settings': 'yes',
@@ -25,9 +28,11 @@ Bibi.preset({
     'use-slider': 'yes',
     'flipper-width': 1 / 3,
     'use-nombre': 'yes',
+    // Managed Embedded (同一 Origin SPA 内 iframe) を有効化する。Standalone では無害。
+    'use-managed-host': true,
     'use-host-navigation': true,
     'host-navigation-api': '/api/reader-navigation',
-    'host-navigation-paths': ['/', '/books/', '/edit/', '/reader/'],
+    'host-navigation-paths': ['/', '/books/', '/edit/', '/authors/', '/reader/'],
     'allow-scripts-in-content': false,
     'request-with-credentials': (() => {
         try {

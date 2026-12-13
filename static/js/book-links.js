@@ -40,11 +40,18 @@ function narouReaderUrl(narouId) {
     return `/reader/?${parameters}`;
 }
 
+// SPA 内遷移はルーター経由にする。location.href の直接代入はフルナビゲーションになり、
+// 再生中の音声・Media Session・キューが document ごと破棄される。
+function spaNavigationStatement(url) {
+    const escaped = escapeJs(url);
+    return `window.DantalianApp&&window.DantalianApp.router?void window.DantalianApp.router.navigate('${escaped}'):location.href='${escaped}'`;
+}
+
 function catalogueItemClickHandler(item) {
     if (item.sourceType === "cd") return `showCdDetail(${item.originalId})`;
-    if (item.sourceType === "narou") return `location.href='${escapeJs(narouReaderUrl(item.narou_id))}'`;
+    if (item.sourceType === "narou") return spaNavigationStatement(narouReaderUrl(item.narou_id));
     if (document.body.dataset.catalogue !== "books" || !isCatalogueBook(item)) return `showDetail(${item.id})`;
-    return `location.href='${escapeJs(bookReaderUrl(item.id))}'`;
+    return spaNavigationStatement(bookReaderUrl(item.id));
 }
 
 function renderBookFileList(book, editable = false) {

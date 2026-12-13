@@ -11,11 +11,9 @@
      viewport-segments: デュアルスクリーンのヒンジ回避。 */
 
 
-/* ナビアイコンはボトムナビ (<=30rem) 専用 */
-@media (min-width: 30.001rem) {
-    .nav-icon {
-        display: none;
-    }
+/* ナビアイコンはボトムナビ専用 */
+.nav-icon {
+    display: none;
 }
 
 @media (max-width: 56rem) {
@@ -319,8 +317,11 @@
     }
 }
 
-/* ===== スマートフォン (<= 30rem / 480px) ===== */
-@media (max-width: 30rem) {
+/* タッチ端末は幅広のスマホと横向きでもボトムナビを維持する。
+   PWA とブラウザで同じ判定を使い、タブレットや PC は従来の配置にする。 */
+@media (max-width: 30rem),
+       (pointer: coarse) and (max-width: 40rem),
+       (pointer: coarse) and (max-height: 30rem) and (max-width: 64rem) {
     :root {
         --card-min-w: 5.5rem;
         --card-max-w: 5.5rem;

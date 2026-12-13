@@ -138,7 +138,10 @@ export function loadStyle(path) {
             if (link.parentNode) link.parentNode.removeChild(link);
             reject(new Error(`loadStyle: failed to load ${href}`));
         };
-        appendToHead(link, document);
+        // Keep responsive overrides after every lazily loaded route stylesheet.
+        const responsive = findExistingStyleLink(versionedUrl("/css/responsive.css"));
+        if (responsive) responsive.before(link);
+        else appendToHead(link, document);
     });
     styleLoads.set(href, promise);
     return promise;

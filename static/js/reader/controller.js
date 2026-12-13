@@ -115,7 +115,7 @@ export class ReaderController {
             launchPath: this.options.launchPath,
         });
         // session.adapter はアダプター本体を保持する。getSession() は公開面だけを返す。
-        this.session = {
+        const session = {
             adapter,
             descriptor: {
                 sessionId: nextSessionId(),
@@ -131,14 +131,20 @@ export class ReaderController {
                 status: "opening",
             },
         };
+        this.session = session;
         // open したアダプターを使用中にする (getCapabilities() とセッションを一致させる)。
         this.activeName = adapterName;
         try {
             const result = await adapter.open(normalized);
-            this.session.descriptor.status = result && typeof result.status === "string" ? result.status : "open";
+            // await 中に別の open / close / dispose でセッションが入れ替わった場合は、
+            // 古い完了で新しいセッションを上書きしない (Bibi managed-host 仕様 §10)。
+            if (this.session !== session) {
+                throw new Error("読書の起動が別の操作で置き換えられました。");
+            }
+            session.descriptor.status = result && typeof result.status === "string" ? result.status : "open";
             return this.getSession();
         } catch (error) {
-            this.session.descriptor.status = "error";
+            if (this.session === session) session.descriptor.status = "error";
             throw error;
         }
     }
