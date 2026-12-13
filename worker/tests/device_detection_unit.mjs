@@ -349,6 +349,17 @@ test("unfolding and connecting a mouse preserve a mobile Android identity", () =
     }
 });
 
+test("desktop-site scaling follows logical phone width, not pinch zoom, DPR or keyboard height", () => {
+    const phone = { ...androidPhone(), userAgent: ANDROID_PHONE_UA, documentWidth: 980, viewportWidth: 980 };
+    for (const scale of [0.42, 1, 2]) {
+        const env = { ...phone, visualViewportScale: scale, devicePixelRatio: scale * 3, viewportHeight: 350 };
+        assert.equal(classifyDeviceEnvironment(env).uiScale, 980 / 412);
+    }
+    assert.equal(classifyDeviceEnvironment(phone, { override: "desktop" }).uiScale, 1);
+    assert.equal(classifyDeviceEnvironment({ ...phone, documentWidth: 412 }).uiScale, 1);
+    assert.equal(classifyDeviceEnvironment({ ...phone, userAgent: DESKTOP_CHROME_UA }).uiScale, 1);
+});
+
 test("manual layout override preserves detected hardware", () => {
     const phoneEnv = {
         ...androidPhone(),

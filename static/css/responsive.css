@@ -19,18 +19,20 @@
     display: none;
 }
 
-@media (max-width: 56rem) {
-    :root {
+/* device.js は通常の幅では matchMedia、PC版サイトでは補正後の幅を使う。
+   :where で配下のセレクターの詳細度を従来のメディアクエリと同じに保つ。 */
+:where(html[data-constrained="true"]) {
+    &:root {
         --card-min-w: 7.5rem;
         --card-max-w: 7.5rem;
         --music-card-min-w: 11rem;
         --music-card-max-w: 11rem;
     }
-    html[data-card-size="lg"] {
+    &:is(html[data-card-size="lg"]) {
         --card-min-w: 10rem;
         --music-card-min-w: 12.5rem;
     }
-    html[data-card-size="sm"] {
+    &:is(html[data-card-size="sm"]) {
         --card-min-w: 5rem;
         --card-max-w: 5rem;
         --music-card-min-w: 7rem;
@@ -116,7 +118,7 @@
         display: none;
     }
 
-    /* 表示幅設定しか持たないページではバーごと消す */
+    /* スマホ版ではルート別の設定欄も含めて従来どおりバーを隠す。 */
     .settings-bar:not(:has(> .settings-group)) {
         display: none;
     }
@@ -163,18 +165,18 @@
 
 /* ===== 片手幅以下 (<= 40rem / 640px) =====
    Surface Duo の片側ペイン (≈540px) や大型スマホ横までを「積み直す」層 */
-@media (max-width: 40rem) {
-    :root {
+:where(html[data-narrow="true"]) {
+    &:root {
         --card-min-w: 6.25rem;
         --card-max-w: 6.25rem;
         --music-card-min-w: 8.5rem;
         --music-card-max-w: 8.5rem;
     }
-    html[data-card-size="lg"] {
+    &:is(html[data-card-size="lg"]) {
         --card-min-w: 9rem;
         --music-card-min-w: 10rem;
     }
-    html[data-card-size="sm"] {
+    &:is(html[data-card-size="sm"]) {
         --card-min-w: 4rem;
         --card-max-w: 4rem;
         --music-card-min-w: 5rem;
@@ -481,6 +483,7 @@ html[data-compact="true"] .player-volslider {
    PC の狭いウィンドウでも layout が mobile になれば同じ安全な配置を使い、
    スマートフォンの desktop-site 表示では幅 980px の仮想 viewport でも維持する。 */
 html[data-layout^="mobile"] {
+    font-size: var(--phone-font-size, 100%);
     /* ボトムナビの実高さ。ミニプレイヤーの浮き位置にも使う */
     --bottom-nav-h: 3.4rem;
 }

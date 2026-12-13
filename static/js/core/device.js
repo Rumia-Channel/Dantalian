@@ -251,7 +251,18 @@
         }
 
         const profile = override === "auto" ? device : override;
-        const compact = media.widthMax30rem ?? viewport.compact;
+        const screenWidth = positiveNumber(env.screenWidth);
+        const width = positiveNumber(env.documentWidth) || viewport.width;
+        // 仮想幅を補正する場合、文字だけでなく全ブレークポイントも同じ幅で判定する。
+        const scaled = profile === "smartphone" && screenWidth && screenWidth < 600 && width > screenWidth * 1.1;
+        const uiScale = scaled ? Math.min(3, width / screenWidth) : 1;
+        const effectiveWidth = width && width / uiScale;
+        const fits = (query, rem) => scaled || query == null
+            ? effectiveWidth != null && effectiveWidth <= rem * 16
+            : query;
+        const compact = fits(media.widthMax30rem, 30);
+        const narrow = fits(media.widthMax40rem, 40);
+        const constrained = fits(media.widthMax56rem, 56);
         const mobileLayout = profile === "smartphone" || (override !== "desktop" &&
             (compact || (profile === "unknown" && (media.legacyWide || media.legacyLandscape))));
         const layoutOrientation = viewport.orientation;
@@ -261,6 +272,7 @@
             reportedOs: OS_VALUES.includes(reportedOs) ? reportedOs : "unknown",
             device,
             orientation: layoutOrientation,
+            uiScale,
             input: inputInfo.input,
             displayMode,
             layout: `${mobileLayout ? "mobile" : "desktop"}-${layoutOrientation}`,
@@ -268,6 +280,9 @@
             reasons,
             override,
             evidence: {
+                effectiveWidth,
+                narrow,
+                constrained,
                 compact: compact || (profile === "smartphone" && shape.form === "compact"),
                 formFactor: shape.form,
                 shortestScreenSide: shape.shortest,
@@ -305,7 +320,11 @@
         rootElement.dataset.screenForm = state.evidence?.formFactor || "unknown";
         rootElement.dataset.deviceConfidence = state.confidence;
         rootElement.dataset.deviceOverrideState = state.override;
+        rootElement.dataset.constrained = String(state.evidence.constrained);
+        rootElement.dataset.narrow = String(state.evidence.narrow);
         rootElement.dataset.compact = String(state.evidence.compact);
+        if (state.uiScale > 1) rootElement.style.setProperty("--phone-font-size", `${state.uiScale * 100}%`);
+        else rootElement.style.removeProperty("--phone-font-size");
         rootElement.dataset.touchUi = state.input === "touch" || state.input === "hybrid" ? "true" : "false";
     }
 
@@ -328,8 +347,10 @@
             const previous = state;
             state = classifyDeviceEnvironment(environment, { override: readStoredOverride(rootObject) });
             state.refreshReason = reason;
-            if (!previous || ["os", "device", "orientation", "layout", "input", "displayMode", "override", "confidence"]
+            if (!previous || ["os", "device", "orientation", "layout", "input", "displayMode", "override", "confidence", "uiScale"]
                 .some(key => previous[key] !== state[key]) || previous.evidence.compact !== state.evidence.compact
+                || previous.evidence.narrow !== state.evidence.narrow
+                || previous.evidence.constrained !== state.evidence.constrained
                 || previous.evidence.formFactor !== state.evidence.formFactor) {
                 applyStateToDocument(rootObject.document, state);
                 syncOverrideControls(rootObject.document, state.override);
