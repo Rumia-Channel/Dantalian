@@ -85,6 +85,7 @@ fn main() {
         "static/js/licenses.js",
         "static/js/core/lifecycle.js",
         "static/js/core/assets.js",
+        "static/js/core/device.js",
         "static/js/core/store.js",
         "static/js/core/router.js",
         "static/js/core/bootstrap.js",

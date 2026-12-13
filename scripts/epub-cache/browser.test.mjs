@@ -317,6 +317,7 @@ test('phone hardware keeps bottom navigation when desktop mode forces a wide vie
         screen: { width: 412, height: 915 },
         isMobile: true,
         hasTouch: true,
+        userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
     });
     try {
         const mobile = await desktopMode.newPage();
@@ -327,21 +328,158 @@ test('phone hardware keeps bottom navigation when desktop mode forces a wide vie
             const navigation = document.querySelector('nav');
             const style = getComputedStyle(navigation);
             const icon = document.querySelector('.nav-icon');
+            const rootStyle = getComputedStyle(document.documentElement);
             return {
                 innerWidth,
                 screenWidth: screen.width,
                 position: style.position,
                 bottom: style.bottom,
                 iconDisplay: getComputedStyle(icon).display,
+                cardMinWidth: rootStyle.getPropertyValue('--card-min-w').trim(),
+                appWidth: document.querySelector('#app').getBoundingClientRect().width,
+                device: document.documentElement.dataset.device,
+                input: document.documentElement.dataset.input,
+                layout: document.documentElement.dataset.layout,
+                screenForm: document.documentElement.dataset.screenForm,
             };
         });
         assert.equal(state.innerWidth, 980);
         assert.equal(state.screenWidth, 412);
+        assert.equal(state.device, 'smartphone');
+        assert.equal(state.input, 'touch');
+        assert.equal(state.layout, 'mobile-portrait');
+        assert.equal(state.screenForm, 'compact');
+        assert.equal(state.cardMinWidth, '5.5rem');
+        assert.equal(state.appWidth, 980);
         assert.equal(state.position, 'fixed');
         assert.equal(state.bottom, '0px');
         assert.equal(state.iconDisplay, 'block');
     } finally {
         await desktopMode.close();
+    }
+});
+
+test('desktop portrait hardware keeps the top navigation even in a standalone-capable shell', async () => {
+    const desktopPortrait = await browser.newContext({
+        viewport: { width: 1080, height: 1800 },
+        screen: { width: 1080, height: 1920 },
+        isMobile: false,
+        hasTouch: false,
+    });
+    try {
+        const desktopPage = await desktopPortrait.newPage();
+        await desktopPage.goto(fixture.origin + '/login');
+        await desktopPage.goto(fixture.origin + '/');
+        await desktopPage.locator('nav').waitFor({ timeout: 5000 });
+        const state = await desktopPage.evaluate(() => {
+            const navigation = document.querySelector('nav');
+            const style = getComputedStyle(navigation);
+            const icon = document.querySelector('.nav-icon');
+            return {
+                position: style.position,
+                iconDisplay: getComputedStyle(icon).display,
+                device: document.documentElement.dataset.device,
+                orientation: document.documentElement.dataset.orientation,
+                input: document.documentElement.dataset.input,
+                layout: document.documentElement.dataset.layout,
+                screenForm: document.documentElement.dataset.screenForm,
+            };
+        });
+        assert.equal(state.device, 'desktop');
+        assert.equal(state.orientation, 'portrait');
+        assert.equal(state.input, 'mouse');
+        assert.equal(state.layout, 'desktop-portrait');
+        assert.equal(state.screenForm, 'large');
+        assert.equal(state.position, 'static');
+        assert.equal(state.iconDisplay, 'none');
+    } finally {
+        await desktopPortrait.close();
+    }
+});
+
+test('settings expose device diagnostics and a manual layout override', async () => {
+    const phoneContext = await browser.newContext({
+        viewport: { width: 980, height: 1600 },
+        screen: { width: 412, height: 915 },
+        isMobile: true,
+        hasTouch: true,
+        userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+    });
+    try {
+        const phone = await phoneContext.newPage();
+        await phone.goto(fixture.origin + '/login');
+        await phone.goto(fixture.origin + '/manage/?tab=settings');
+        await phone.locator('#tab-settings').click({ timeout: 5000 });
+        await phone.locator('button[data-device-override="desktop"]').waitFor({ timeout: 5000 });
+        await phone.waitForFunction(() => document.querySelector('#device-diagnostics-log')?.textContent.includes('"detection"'), undefined, { timeout: 5000 });
+        const before = await phone.evaluate(() => ({
+            device: document.documentElement.dataset.device,
+            layout: document.documentElement.dataset.layout,
+            navPosition: getComputedStyle(document.querySelector('nav')).position,
+        }));
+        assert.equal(before.device, 'smartphone');
+        assert.equal(before.layout, 'mobile-portrait');
+        assert.equal(before.navPosition, 'fixed');
+
+        await phone.locator('button[data-device-override="desktop"]').click();
+        const forced = await phone.evaluate(() => ({
+            device: document.documentElement.dataset.device,
+            override: document.documentElement.dataset.deviceOverrideState,
+            layout: document.documentElement.dataset.layout,
+            navPosition: getComputedStyle(document.querySelector('nav')).position,
+            pressed: document.querySelector('button[data-device-override="desktop"]').getAttribute('aria-pressed'),
+        }));
+        assert.equal(forced.device, 'smartphone');
+        assert.equal(forced.override, 'desktop');
+        assert.equal(forced.layout, 'desktop-portrait');
+        assert.equal(forced.navPosition, 'static');
+        assert.equal(forced.pressed, 'true');
+
+        await phone.locator('button[data-device-override="auto"]').click();
+        assert.equal(await phone.locator('html').getAttribute('data-layout'), 'mobile-portrait');
+    } finally {
+        await phoneContext.close();
+    }
+});
+
+test('phone rotation keeps playback above navigation and details inside the viewport', async () => {
+    const phone = await browser.newContext({
+        viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+        userAgent: 'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36',
+    });
+    fixture.state.cds = [{ id: 1, title: 'Phone album', media_type: 'cd',
+        tracks: [{ id: 1, track_number: 1, title: 'Phone track', file_hash: 'fixture.wav', file_name: 'fixture.wav', duration_seconds: 20 }] }];
+    fixture.state.catalogue = [{ id: 1, title: 'Immutable S3 EPUB', authors: [] }];
+    try {
+        const p = await phone.newPage();
+        p.setDefaultTimeout(5000);
+        await p.goto(fixture.origin + '/login');
+        await p.goto(fixture.origin + '/music/?view=grid');
+        await p.getByRole('button', { name: 'Phone albumを再生' }).click();
+        await p.getByRole('button', { name: '一覧に戻る' }).click();
+        await p.locator('#nav-home').click();
+        const book = p.locator('#book-grid').getByText('Immutable S3 EPUB', { exact: true });
+        await book.waitFor();
+        await p.locator('.player-mini').waitFor();
+        for (const [width, height, layout] of [[390, 844, 'mobile-portrait'], [844, 390, 'mobile-landscape']]) {
+            await p.setViewportSize({ width, height });
+            await p.locator(`html[data-layout="${layout}"]`).waitFor();
+            await p.waitForFunction((height) => innerHeight === height &&
+                Math.abs(document.querySelector('nav').getBoundingClientRect().bottom - height) < 1, height);
+            const gap = await p.evaluate(() => document.querySelector('nav').getBoundingClientRect().top
+                - document.querySelector('.player-mini').getBoundingClientRect().bottom);
+            assert.ok(gap >= -0.5, `${layout}: gap ${gap}px`);
+            assert.equal(await p.evaluate(() => document.documentElement.scrollWidth), width);
+        }
+        await book.click();
+        await p.locator('.detail-modal').waitFor();
+        const sheet = await p.locator('.detail-modal').boundingBox();
+        assert.equal(sheet.width, 844);
+        assert.ok(Math.abs(sheet.y + sheet.height - 390) < 1);
+    } finally {
+        fixture.state.cds = [];
+        fixture.state.catalogue = [];
+        await phone.close();
     }
 });
 

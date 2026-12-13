@@ -1,13 +1,16 @@
 /* --- レスポンシブ対応 (タブレット・スマートフォン) ---
-   必ず他の CSS の後に読み込むこと。画面サイズ依存の上書きはこのファイルに集約する。
+   必ず他の CSS の後に読み込むこと。画面サイズ・入力方式・端末状態の責務を分け、
+   画面サイズ依存の上書きはこのファイルに集約する。
 
-   ブレークポイント:
+   判定軸:
      ≤56rem (896px) : iPad 縦 (810px) まで。全幅化・ナビ横スクロール・行の折り返し。
      ≤40rem (640px) : 大型スマホ横・折りたたみ端末の片側ペイン (Surface Duo ≈ 540px)。
                       フォーム行の縦積み・固定幅解除。
-     ≤30rem (480px) : スマートフォン縦 (Galaxy S 360–412px / iPhone 393–430px)。
-                      ボトムナビ・ボトムシート型モーダル。
-     pointer: coarse: タッチデバイス共通のタップ領域 (44px 基準)。
+     ≤30rem (480px) : 狭い viewport の密度・折り返し (端末種別ではなく利用可能幅)。
+     data-compact: 狭い viewport または小画面スマートフォンの表示密度。
+     html[data-layout^="mobile"]: ボトムナビ・ボトムシート型モーダルなどの操作配置。
+                      device.js が端末種別と viewport を合成して決める。
+     any-pointer: coarse: タッチ入力を持つ環境共通のタップ領域 (44px 基準)。
      viewport-segments: デュアルスクリーンのヒンジ回避。 */
 
 
@@ -317,318 +320,321 @@
     }
 }
 
-/* タッチ端末は幅広のスマホと横向きでもボトムナビを維持する。
-   PWA とブラウザで同じ判定を使い、タブレットや PC は従来の配置にする。
-   Android の「デスクトップサイト」は UA を desktop に偽装し、レイアウト viewport を
-   約 980px へ固定する。window 幅では検出できないため、deprecated だが画面の論理
-   サイズを返す device-width / device-height も補助条件に使う。DPI (resolution) は
-   ブラウザズームや端末の密度 bucket で変わり、実寸 dpi を意味しないため判定に使わない。 */
-@media (max-width: 30rem),
-       (pointer: coarse) and (max-width: 40rem),
-       (pointer: coarse) and (max-height: 30rem) and (max-width: 64rem),
-       (pointer: coarse) and (max-device-width: 30rem),
-       (pointer: coarse) and (orientation: landscape) and (max-device-height: 30rem) {
-    :root {
-        --card-min-w: 5.5rem;
-        --card-max-w: 5.5rem;
-        --music-card-min-w: 8.5rem;
-        --music-card-max-w: 8.5rem;
-        /* ボトムナビの実高さ。ミニプレイヤーの浮き位置にも使う */
-        --bottom-nav-h: 3.4rem;
-    }
-    html[data-card-size="lg"] {
-        --card-min-w: 8.5rem;
-        --music-card-min-w: 9rem;
-    }
-    html[data-card-size="sm"] {
-        --card-min-w: 3.5rem;
-        --card-max-w: 3.5rem;
-        --music-card-min-w: 4.5rem;
-        --music-card-max-w: 4.5rem;
-    }
-
-    #app {
-        padding: 1rem 0.6rem;
-        padding-left: max(0.6rem, env(safe-area-inset-left));
-        padding-right: max(0.6rem, env(safe-area-inset-right));
-        padding-bottom: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom) + 1.5rem);
-    }
-
-    /* ミニプレイヤー表示中はその分も下に空ける */
-    body.player-mini-active #app {
-        padding-bottom: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom) + 6.5rem);
-    }
-
-    #dantalian-header {
-        margin-bottom: 1rem;
-    }
-
-    /* スティッキーな保存/編集アクションはボトムナビ (高さ+セーフエリア) に
-       隠れないようその直上に浮かせる */
-    .edit-actions,
-    .settings-form-actions {
-        bottom: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom) + 0.5rem);
-    }
-
-    #book-grid,
-    .author-group-grid,
-    .book-grid-author {
-        gap: 0.75rem;
-    }
-
-    /* ---------- ボトムナビ ----------
-       7項目・文字のみのトップバーはタップしにくいため、
-       アイコン+ラベルの固定ボトムバーに変える */
-    nav {
-        position: fixed;
-        left: 0;
-        right: 0;
-        bottom: 0;
-        z-index: 900;
-        margin: 0;
-        min-height: var(--bottom-nav-h);
-        padding-bottom: env(safe-area-inset-bottom);
-        background: var(--color-bg-nav);
-        border-top: 0.0625rem solid var(--color-border);
-        border-bottom: none;
-        box-shadow: var(--shadow-modal-deep);
-        gap: 0;
-        -webkit-overflow-scrolling: touch;
-    }
-
-    nav a {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        gap: 0.1rem;
-        flex: 1 0 auto;
-        min-width: 2.9rem;
-        min-height: var(--bottom-nav-h);
-        padding: 0.3rem 0.3rem;
-        margin: 0;
-        font-size: 0.6rem;
-        letter-spacing: 0;
-        white-space: nowrap;
-        border-top: 0.125rem solid transparent;
-        border-bottom: none;
-        color: var(--color-text-dim);
-    }
-
-    .nav-icon {
-        display: block;
-        font-size: 1.3rem;
-    }
-
-    .nav-book-label {
-        width: auto;
-    }
-
-    nav a:hover {
-        color: var(--color-text-secondary);
-    }
-
-    nav a.active {
-        border-top-color: var(--color-primary);
-        border-bottom-color: transparent;
-    }
-
-    /* オーバーレイ表示中に背面のボトムナビが透けて見えるのを防ぐ。
-       モーダル群の z-index は nav (900) より上だが、ナビ自体を隠す方が確実 */
-    body:has(.detail-overlay:not(.hidden)) nav,
-    body:has(.confirm-overlay:not(.hidden)) nav,
-    body:has(.auth-dialog-overlay:not(.hidden)) nav,
-    body:has(.cd-candidate-modal:not([hidden])) nav,
-    body:has(.playlist-modal:not([hidden])) nav,
-    body:has(.player-root.queue-open) nav {
-        visibility: hidden;
-    }
-
-    /* 設定バー: グループごと縦積み、ボタン列は横スクロール */
-    .settings-bar {
-        flex-direction: column;
-        align-items: stretch;
-        gap: 0.5rem;
-    }
-
-    .settings-group {
-        flex-wrap: nowrap;
-        overflow-x: auto;
-        scrollbar-width: none;
-    }
-
-    .settings-group::-webkit-scrollbar {
-        display: none;
-    }
-
-    .settings-group > .settings-label {
-        flex: 0 0 auto;
-        min-width: 3.2rem;
-    }
-
-    /* ---------- モーダルのボトムシート化 ---------- */
-    .detail-overlay,
-    .cd-candidate-modal,
-    .playlist-modal {
-        align-items: flex-end;
-        padding: 0;
-    }
-
-    .auth-dialog-overlay {
-        place-items: end center;
-        padding: 0;
-    }
-
-    .detail-modal,
-    .playlist-dialog,
-    .cd-candidate-dialog,
-    .auth-dialog {
-        width: 100%;
-        max-width: 100%;
-        max-height: 88vh;
-        max-height: 88dvh;
-        border-left: none;
-        border-right: none;
-        border-bottom: none;
-        border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-        padding-bottom: calc(1rem + env(safe-area-inset-bottom));
-    }
-
-    .detail-modal {
-        padding: 1.25rem;
-        padding-bottom: calc(1.25rem + env(safe-area-inset-bottom));
-    }
-
-    /* シート内のスクロールが背面に連鎖しないよう閉じ込める */
-    .detail-modal,
-    .cd-candidate-body,
-    .playlist-picker-body,
-    .playlist-editor-form {
-        overscroll-behavior: contain;
-    }
-
-    /* ---------- 詳細ヘッダの縦積み ---------- */
-    .detail-header,
-    .edit-header {
-        flex-direction: column;
-        align-items: center;
-        gap: 1rem;
-        text-align: center;
-    }
-
-    .detail-cover,
-    .detail-cover .book-cover {
-        width: 8rem;
-    }
-
-    .detail-cover .book-cover-placeholder {
-        width: 8rem;
-        height: 12rem;
-    }
-
-    .detail-actions,
-    .edit-actions {
-        flex-wrap: wrap;
-        justify-content: center;
-    }
-    /* メタ情報は狭くても 2 列でまとめる */
-    .detail-meta {
-        grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
-    }
-
-
-    /* 編集用メタ表は横にはみ出さないよう内部スクロール */
-    .edit-meta-table {
-        overflow-x: auto;
-    }
-
-    /* CD トラックカード: 番号バッジのぶら下げインデントを解除 */
-    .manual-cd-track-sub,
-    .edit-track-sub {
-        padding-left: 0;
-    }
-
-    /* 削除ボタンは絶対配置済みのため、ヘッドはバッジ+タイトル+時間を1行に収め、
-       収まらない極狭幅でのみ時間を折り返す */
-    .manual-cd-track-title {
-        min-width: 0;
-    }
-
-    .series-card {
-        min-height: 16rem;
-    }
-
-    .grand-series-card {
-        min-height: 20rem;
-    }
-
-    /* 全幅カード内の 6 枚並びは小さすぎるため 4 枚に減らす
-       (series.css が !important のため同じ強度で上書き) */
-    .grand-series-covers {
-        grid-template-columns: repeat(4, 1fr) !important;
-    }
-
-    .series-list-item,
-    .gs-list-header,
-    .bulk-item {
-        flex-wrap: wrap;
-    }
-
-    .bulk-item-isbn {
-        min-width: 0;
-    }
-
-    .confirm-box {
-        padding: 1.25rem;
-    }
-
-    /* 小さすぎる補助文字の底上げ */
-    .cd-card-tracks,
-    .cd-card-more {
-        font-size: 0.72rem;
-    }
-
-    .cd-card-duration {
-        font-size: 0.7rem;
-    }
-
-    .media-badge,
-    .music-album-badge,
-    .series-label,
-    .gs-item-type {
-        font-size: 0.68rem;
-    }
-
-    /* ---------- プレイヤー ---------- */
-    .player-shell {
-        padding: 1rem 0.75rem 1.5rem;
-    }
-
-    .player-album-actions {
-        flex-wrap: wrap;
-        justify-content: center;
-    }
-
-    .player-volslider {
-        width: 6rem;
-    }
-
-    /* ミニプレイヤーはボトムナビの上に浮かせる */
-    .player-mini {
-        bottom: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom));
-    }
-
-    /* キューは狭い画面では右ドロワーではなく全幅シートに */
-    .player-queue {
-        width: 100%;
-        border-left: none;
-        padding-bottom: calc(1rem + env(safe-area-inset-bottom));
-    }
+html[data-compact="true"] {
+    --card-min-w: 5.5rem;
+    --card-max-w: 5.5rem;
+    --music-card-min-w: 8.5rem;
+    --music-card-max-w: 8.5rem;
 }
 
-/* ===== タッチデバイス: タップ領域の確保 =====
-   幅ではなく入力方式で判定し、iPad 縦・Duo・スマホ横もすべてカバーする */
-@media (pointer: coarse) {
+html[data-compact="true"][data-card-size="lg"] {
+    --card-min-w: 8.5rem;
+    --music-card-min-w: 9rem;
+}
+
+html[data-compact="true"][data-card-size="sm"] {
+    --card-min-w: 3.5rem;
+    --card-max-w: 3.5rem;
+    --music-card-min-w: 4.5rem;
+    --music-card-max-w: 4.5rem;
+}
+
+html[data-compact="true"] #app {
+    /* 表示幅設定(--content-width: %)は物理的に小さい画面では無効化し、全幅で使う */
+    max-width: 100%;
+    padding: 1rem 0.6rem;
+    padding-left: max(0.6rem, env(safe-area-inset-left));
+    padding-right: max(0.6rem, env(safe-area-inset-right));
+}
+
+html[data-compact="true"] #dantalian-header {
+    margin-bottom: 1rem;
+}
+
+html[data-compact="true"] #book-grid,
+html[data-compact="true"] .author-group-grid,
+html[data-compact="true"] .book-grid-author {
+    gap: 0.75rem;
+}
+
+html[data-compact="true"] .settings-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.5rem;
+}
+
+html[data-compact="true"] .settings-group {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+html[data-compact="true"] .settings-group::-webkit-scrollbar {
+    display: none;
+}
+
+html[data-compact="true"] .settings-group > .settings-label {
+    flex: 0 0 auto;
+    min-width: 3.2rem;
+}
+
+html[data-compact="true"] .detail-header,
+html[data-compact="true"] .edit-header {
+    flex-direction: column;
+    align-items: center;
+    gap: 1rem;
+    text-align: center;
+}
+
+html[data-compact="true"] .detail-cover,
+html[data-compact="true"] .detail-cover .book-cover {
+    width: 8rem;
+}
+
+html[data-compact="true"] .detail-cover .book-cover-placeholder {
+    width: 8rem;
+    height: 12rem;
+}
+
+html[data-compact="true"] .detail-actions,
+html[data-compact="true"] .edit-actions {
+    flex-wrap: wrap;
+    justify-content: center;
+}
+
+html[data-compact="true"] .detail-meta {
+    grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+}
+
+html[data-compact="true"] .edit-meta-table {
+    overflow-x: auto;
+}
+
+html[data-compact="true"] .manual-cd-track-sub,
+html[data-compact="true"] .edit-track-sub {
+    padding-left: 0;
+}
+
+html[data-compact="true"] .manual-cd-track-title {
+    min-width: 0;
+}
+
+html[data-compact="true"] .series-card {
+    min-height: 16rem;
+}
+
+html[data-compact="true"] .grand-series-card {
+    min-height: 20rem;
+}
+
+/* series.css が !important のため同じ強度で上書きする */
+html[data-compact="true"] .grand-series-covers {
+    grid-template-columns: repeat(4, 1fr) !important;
+}
+
+html[data-compact="true"] .series-list-item,
+html[data-compact="true"] .gs-list-header,
+html[data-compact="true"] .bulk-item {
+    flex-wrap: wrap;
+}
+
+html[data-compact="true"] .bulk-item-isbn {
+    min-width: 0;
+}
+
+html[data-compact="true"] .confirm-box {
+    padding: 1.25rem;
+}
+
+html[data-compact="true"] .cd-card-tracks,
+html[data-compact="true"] .cd-card-more {
+    font-size: 0.72rem;
+}
+
+html[data-compact="true"] .cd-card-duration {
+    font-size: 0.7rem;
+}
+
+html[data-compact="true"] .media-badge,
+html[data-compact="true"] .music-album-badge,
+html[data-compact="true"] .series-label,
+html[data-compact="true"] .gs-item-type {
+    font-size: 0.68rem;
+}
+
+html[data-compact="true"] .player-shell {
+    padding: 1rem 0.75rem 1.5rem;
+}
+
+html[data-compact="true"] .player-album-actions {
+    flex-wrap: wrap;
+    justify-content: center;
+}
+
+html[data-compact="true"] .player-volslider {
+    width: 6rem;
+}
+
+/* ===== モバイルシェル: 端末状態駆動の操作配置 =====
+   data-layout は device.js が端末種別・物理画面・ビューポートを合成して決める。
+   ここにはグリッド密度ではなく、ボトムナビを前提にした操作配置だけを置く。
+   PC の狭いウィンドウでも layout が mobile になれば同じ安全な配置を使い、
+   スマートフォンの desktop-site 表示では幅 980px の仮想 viewport でも維持する。 */
+html[data-layout^="mobile"] {
+    /* ボトムナビの実高さ。ミニプレイヤーの浮き位置にも使う */
+    --bottom-nav-h: 3.4rem;
+}
+
+html[data-layout^="mobile"] #app {
+    max-width: 100%;
+    padding-bottom: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom) + 1.5rem);
+}
+
+/* ミニプレイヤー表示中はその分も下に空ける */
+html[data-layout^="mobile"] body.player-mini-active #app {
+    padding-bottom: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom) + 6.5rem);
+}
+
+/* スティッキーな保存/編集アクションはボトムナビ (高さ+セーフエリア) に
+   隠れないようその直上に浮かせる */
+html[data-layout^="mobile"] .edit-actions,
+html[data-layout^="mobile"] .settings-form-actions {
+    bottom: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom) + 0.5rem);
+}
+
+/* ---------- ボトムナビ ---------- */
+html[data-layout^="mobile"] nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 900;
+    margin: 0;
+    height: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom));
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+    padding-bottom: env(safe-area-inset-bottom);
+    background: var(--color-bg-nav);
+    border-top: 0.0625rem solid var(--color-border);
+    border-bottom: none;
+    box-shadow: var(--shadow-modal-deep);
+    gap: 0;
+    -webkit-overflow-scrolling: touch;
+}
+
+html[data-layout^="mobile"] nav a {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.1rem;
+    flex: 1 0 auto;
+    min-width: 2.9rem;
+    min-height: var(--bottom-nav-h);
+    padding: 0.3rem 0.3rem;
+    margin: 0;
+    font-size: 0.6rem;
+    letter-spacing: 0;
+    white-space: nowrap;
+    border-top: 0.125rem solid transparent;
+    border-bottom: none;
+    color: var(--color-text-dim);
+}
+
+html[data-layout^="mobile"] .nav-icon {
+    display: block;
+    font-size: 1.3rem;
+}
+
+html[data-layout^="mobile"] .nav-book-label {
+    width: auto;
+}
+
+html[data-layout^="mobile"] nav a:hover {
+    color: var(--color-text-secondary);
+}
+
+html[data-layout^="mobile"] nav a.active {
+    border-top-color: var(--color-primary);
+    border-bottom-color: transparent;
+}
+
+/* オーバーレイ表示中に背面のボトムナビが透けて見えるのを防ぐ */
+html[data-layout^="mobile"] body:has(.detail-overlay:not(.hidden)) nav,
+html[data-layout^="mobile"] body:has(.confirm-overlay:not(.hidden)) nav,
+html[data-layout^="mobile"] body:has(.auth-dialog-overlay:not(.hidden)) nav,
+html[data-layout^="mobile"] body:has(.cd-candidate-modal:not([hidden])) nav,
+html[data-layout^="mobile"] body:has(.playlist-modal:not([hidden])) nav,
+html[data-layout^="mobile"] body:has(.player-root.queue-open) nav {
+    visibility: hidden;
+}
+
+/* ---------- モーダルのボトムシート化 ---------- */
+html[data-layout^="mobile"] .detail-overlay,
+html[data-layout^="mobile"] .cd-candidate-modal,
+html[data-layout^="mobile"] .playlist-modal {
+    align-items: flex-end;
+    padding: 0;
+}
+
+html[data-layout^="mobile"] .auth-dialog-overlay {
+    place-items: end center;
+    padding: 0;
+}
+
+html[data-layout^="mobile"] .detail-modal,
+html[data-layout^="mobile"] .playlist-dialog,
+html[data-layout^="mobile"] .cd-candidate-dialog,
+html[data-layout^="mobile"] .auth-dialog {
+    width: 100%;
+    max-width: 100%;
+    max-height: 88vh;
+    max-height: 88dvh;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    padding-bottom: calc(1rem + env(safe-area-inset-bottom));
+}
+
+html[data-layout^="mobile"] .detail-modal {
+    padding: 1.25rem;
+    padding-bottom: calc(1.25rem + env(safe-area-inset-bottom));
+}
+
+/* シート内のスクロールが背面に連鎖しないよう閉じ込める */
+html[data-layout^="mobile"] .detail-modal,
+html[data-layout^="mobile"] .cd-candidate-body,
+html[data-layout^="mobile"] .playlist-picker-body,
+html[data-layout^="mobile"] .playlist-editor-form {
+    overscroll-behavior: contain;
+}
+
+/* ミニプレイヤーはボトムナビの上に浮かせる */
+html[data-layout^="mobile"] .player-mini {
+    /* 下からスライドすると表示中にナビのタップ領域を覆う。 */
+    animation-name: mobile-mini-fade;
+    bottom: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom));
+}
+
+@keyframes mobile-mini-fade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+/* キューはモバイルシェルでは右ドロワーではなく全幅シートにする */
+html[data-layout^="mobile"] .player-queue {
+    width: 100%;
+    border-left: none;
+    padding-bottom: calc(1rem + env(safe-area-inset-bottom));
+}
+
+/* ===== タッチ入力能力: タップ領域の確保 =====
+   端末種別ではなく入力方式で判定する。primary pointer だけを見ると、
+   マウスを接続したスマートフォンやタッチ対応 PC でタッチ領域が失われるため、
+   利用可能な入力のいずれかが coarse なら適用する */
+@media (any-pointer: coarse) {
     /* iOS/iPadOS のフォーカス時自動ズーム防止 (16px 未満だとズームされる) */
     input,
     select,

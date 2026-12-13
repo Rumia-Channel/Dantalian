@@ -76,6 +76,22 @@ function renderManageTemplate(root) {
                     </div>
                 </section>
 
+                <section aria-labelledby="layout-settings-title">
+                    <h3 id="layout-settings-title" class="manage-panel-title">レイアウト判定（このブラウザ）</h3>
+                    <div class="settings-form-section">
+                        <div class="settings-form-row">
+                            <span class="settings-form-label-inline">端末レイアウト</span>
+                            <div class="settings-buttons" role="group" aria-label="端末レイアウト">
+                                <button type="button" class="width-btn device-override-btn" data-device-override="auto">自動</button>
+                                <button type="button" class="width-btn device-override-btn" data-device-override="smartphone">スマートフォン</button>
+                                <button type="button" class="width-btn device-override-btn" data-device-override="tablet">タブレット</button>
+                                <button type="button" class="width-btn device-override-btn" data-device-override="desktop">PC</button>
+                            </div>
+                        </div>
+                        <p class="settings-note">通常は「自動」を使用してください。ブラウザのデスクトップサイト表示や将来の端末で自動判定が合わない場合だけ、このブラウザに保存される手動指定で補正します。</p>
+                    </div>
+                </section>
+
                 <section aria-labelledby="audio-output-settings-title">
                     <h3 id="audio-output-settings-title" class="manage-panel-title">音声再生設定（このブラウザ）</h3>
                     <div class="settings-form-section">
@@ -117,6 +133,20 @@ function renderManageTemplate(root) {
                     <div id="epub-cache-settings"></div>
                 </section>
 
+                <section aria-labelledby="device-diagnostics-title">
+                    <h3 id="device-diagnostics-title" class="manage-panel-title">端末・レイアウト診断（このブラウザ）</h3>
+                    <div class="settings-form-section">
+                        <p class="settings-note">OS、画面、入力、PWA起動状態、判定根拠、ナビゲーションの実測スタイルを表示します。情報はこの端末内だけで処理され、外部へ送信されません。</p>
+                        <div id="device-diagnostics-summary" class="diagnostics-summary"></div>
+                        <div class="diagnostics-actions">
+                            <button type="button" class="btn btn-xs btn-ghost" id="device-diag-refresh-btn">更新</button>
+                            <button type="button" class="btn btn-xs btn-outline-accent" id="device-diag-copy-btn">JSONをコピー</button>
+                        </div>
+                        <p id="device-diag-status" class="settings-msg" role="status" aria-live="polite"></p>
+                        <pre id="device-diagnostics-log" class="diagnostics-log">収集していません</pre>
+                    </div>
+                </section>
+
                 <section aria-labelledby="playback-diagnostics-title">
                     <h3 id="playback-diagnostics-title" class="manage-panel-title">再生診断ログ（この端末のメモリのみ）</h3>
                     <div class="settings-form-section">
@@ -135,6 +165,78 @@ function renderManageTemplate(root) {
             </div>
         </section>
     `;
+}
+
+function bindDeviceDiagnosticsPanel(root, scope) {
+    const summaryEl = root.querySelector("#device-diagnostics-summary");
+    const logEl = root.querySelector("#device-diagnostics-log");
+    const statusEl = root.querySelector("#device-diag-status");
+    const refreshBtn = root.querySelector("#device-diag-refresh-btn");
+    const copyBtn = root.querySelector("#device-diag-copy-btn");
+    const device = window.DantalianDevice;
+    if (!summaryEl || !logEl) return;
+    if (!device) {
+        logEl.textContent = "端末判定モジュールが読み込まれていません";
+        return;
+    }
+
+    let latestPayload = "{}";
+    let renderGeneration = 0;
+    const render = async () => {
+        const generation = ++renderGeneration;
+        copyBtn.disabled = true;
+        const state = device.refresh("diagnostics");
+        if (state) {
+            summaryEl.innerHTML = [
+                `<span>端末: <strong>${window.escapeHtml(state.device)}</strong></span>`,
+                `<span>OS: <strong>${window.escapeHtml(state.os)}</strong></span>`,
+                `<span>入力: <strong>${window.escapeHtml(state.input)}</strong></span>`,
+                `<span>レイアウト: <strong>${window.escapeHtml(state.layout)}</strong></span>`,
+                `<span>確度: <strong>${window.escapeHtml(state.confidence)}</strong></span>`,
+            ].join("");
+        }
+        try {
+            const diagnostics = await device.collectDiagnostics();
+            if (!scope.isActive() || generation !== renderGeneration) return;
+            latestPayload = JSON.stringify(diagnostics, null, 2);
+            logEl.textContent = latestPayload;
+            copyBtn.disabled = false;
+            if (statusEl) {
+                statusEl.className = "settings-msg settings-msg--dim";
+                statusEl.textContent = "";
+            }
+        } catch (error) {
+            if (!scope.isActive() || generation !== renderGeneration) return;
+            logEl.textContent = `診断情報を収集できませんでした: ${error && error.message ? error.message : error}`;
+        }
+    };
+
+    scope.on(root, "click", (event) => {
+        const button = event.target.closest(".device-override-btn");
+        if (!button) return;
+        device.setOverride(button.dataset.deviceOverride);
+        void render();
+    });
+    void render();
+    if (refreshBtn) scope.on(refreshBtn, "click", () => void render());
+    if (copyBtn) {
+        scope.on(copyBtn, "click", async () => {
+            try {
+                if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+                    await navigator.clipboard.writeText(latestPayload);
+                    if (statusEl) {
+                        statusEl.className = "settings-msg settings-msg--ok";
+                        statusEl.textContent = "端末診断 JSON をクリップボードへコピーしました。";
+                    }
+                    return;
+                }
+            } catch {}
+            if (statusEl) {
+                statusEl.className = "settings-msg settings-msg--dim";
+                statusEl.textContent = "クリップボードへコピーできませんでした。";
+            }
+        });
+    }
 }
 
 function bindAudioOutputControls(root, scope, audioRuntime) {
@@ -293,7 +395,9 @@ export async function mount(root, context) {
         window.dantalianTheme.apply(window.dantalianTheme.mode);
     }
 
-    // 音声出力モード & 再生診断ログ
+    // レイアウト手動指定・端末診断・音声出力モード & 再生診断ログ
+    window.DantalianDevice?.syncControls?.();
+    bindDeviceDiagnosticsPanel(root, scope);
     bindAudioOutputControls(root, scope, services.audioRuntime);
     bindDiagnosticsPanel(root, scope, services.audioRuntime);
 
