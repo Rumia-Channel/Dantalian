@@ -318,10 +318,16 @@
 }
 
 /* タッチ端末は幅広のスマホと横向きでもボトムナビを維持する。
-   PWA とブラウザで同じ判定を使い、タブレットや PC は従来の配置にする。 */
+   PWA とブラウザで同じ判定を使い、タブレットや PC は従来の配置にする。
+   Android の「デスクトップサイト」は UA を desktop に偽装し、レイアウト viewport を
+   約 980px へ固定する。window 幅では検出できないため、deprecated だが画面の論理
+   サイズを返す device-width / device-height も補助条件に使う。DPI (resolution) は
+   ブラウザズームや端末の密度 bucket で変わり、実寸 dpi を意味しないため判定に使わない。 */
 @media (max-width: 30rem),
        (pointer: coarse) and (max-width: 40rem),
-       (pointer: coarse) and (max-height: 30rem) and (max-width: 64rem) {
+       (pointer: coarse) and (max-height: 30rem) and (max-width: 64rem),
+       (pointer: coarse) and (max-device-width: 30rem),
+       (pointer: coarse) and (orientation: landscape) and (max-device-height: 30rem) {
     :root {
         --card-min-w: 5.5rem;
         --card-max-w: 5.5rem;

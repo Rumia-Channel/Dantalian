@@ -311,6 +311,40 @@ test('reader launch from the catalogue retains the filtered return URL', async (
     }
 });
 
+test('phone hardware keeps bottom navigation when desktop mode forces a wide viewport', async () => {
+    const desktopMode = await browser.newContext({
+        viewport: { width: 980, height: 1600 },
+        screen: { width: 412, height: 915 },
+        isMobile: true,
+        hasTouch: true,
+    });
+    try {
+        const mobile = await desktopMode.newPage();
+        await mobile.goto(fixture.origin + '/login');
+        await mobile.goto(fixture.origin + '/');
+        await mobile.locator('nav').waitFor({ timeout: 5000 });
+        const state = await mobile.evaluate(() => {
+            const navigation = document.querySelector('nav');
+            const style = getComputedStyle(navigation);
+            const icon = document.querySelector('.nav-icon');
+            return {
+                innerWidth,
+                screenWidth: screen.width,
+                position: style.position,
+                bottom: style.bottom,
+                iconDisplay: getComputedStyle(icon).display,
+            };
+        });
+        assert.equal(state.innerWidth, 980);
+        assert.equal(state.screenWidth, 412);
+        assert.equal(state.position, 'fixed');
+        assert.equal(state.bottom, '0px');
+        assert.equal(state.iconDisplay, 'block');
+    } finally {
+        await desktopMode.close();
+    }
+});
+
 test('the visited settings view reloads offline with its saved reader preference', async () => {
     await page.goto(fixture.origin + '/manage/?tab=settings');
     await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
