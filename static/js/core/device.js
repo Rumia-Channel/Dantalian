@@ -283,7 +283,7 @@
                 effectiveWidth,
                 narrow,
                 constrained,
-                compact: compact || (profile === "smartphone" && (narrow || shape.form === "compact")),
+                compact: compact || (profile === "smartphone" && shape.form === "compact"),
                 formFactor: shape.form,
                 shortestScreenSide: shape.shortest,
                 longestScreenSide: shape.longest,

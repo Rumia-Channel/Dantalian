@@ -327,7 +327,7 @@ test('phone hardware keeps bottom navigation when desktop mode forces a wide vie
         await mobile.locator('#book-grid').waitFor({ state: 'attached', timeout: 5000 });
         assert.equal(await mobile.locator('#width-buttons').isVisible(), false);
         assert.equal(await mobile.locator('.settings-bar > .settings-label').isVisible(), false);
-        assert.equal(await mobile.locator('#route-controls-slot .settings-group').first().isVisible(), true);
+        assert.equal(await mobile.locator('.settings-bar').isVisible(), false);
         const state = await mobile.evaluate(() => {
             const navigation = document.querySelector('nav');
             const style = getComputedStyle(navigation);
@@ -370,6 +370,48 @@ test('phone hardware keeps bottom navigation when desktop mode forces a wide vie
         assert.equal(await mobile.evaluate(() => getComputedStyle(document.documentElement).fontSize), '16px');
     } finally {
         await desktopMode.close();
+    }
+});
+
+test('wide phone viewport matches the normal phone catalogue layout', async () => {
+    fixture.state.catalogue = [{ id: 1, title: 'Alice mare', authors: [] }];
+    async function measure(width) {
+        const phone = await browser.newContext({
+            viewport: { width, height: Math.round(width * 1.8) },
+            screen: { width: 360, height: 780 }, isMobile: true, hasTouch: true,
+            userAgent: 'Mozilla/5.0 (Linux; Android 15) Mobile',
+        });
+        try {
+            const p = await phone.newPage();
+            await p.goto(fixture.origin + '/login');
+            await p.goto(fixture.origin + '/');
+            await p.locator('#book-grid').getByText('Alice mare').waitFor({ timeout: 5000 });
+            return await p.evaluate(async () => {
+                await document.fonts.ready;
+                const scale = screen.width / innerWidth;
+                const result = {};
+                for (const selector of ['.booklist-header', '.view-tabs', '#book-grid', 'nav a']) {
+                    const rect = document.querySelector(selector).getBoundingClientRect();
+                    result[selector] = [rect.x, selector === 'nav a' ? innerHeight - rect.y : rect.y, rect.width, rect.height]
+                        .map(value => value * scale);
+                }
+                return result;
+            });
+        } finally {
+            await phone.close();
+        }
+    }
+    try {
+        const normal = await measure(360);
+        const wide = await measure(980);
+        assert.ok(normal['.booklist-header'][1] < 100, 'heading follows the brand without the settings bar');
+        for (const selector of Object.keys(normal)) {
+            normal[selector].forEach((value, index) => {
+                assert.ok(Math.abs(value - wide[selector][index]) < 5, `${selector}: ${normal[selector]} vs ${wide[selector]}`);
+            });
+        }
+    } finally {
+        fixture.state.catalogue = [];
     }
 });
 

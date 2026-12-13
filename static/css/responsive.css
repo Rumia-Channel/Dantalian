@@ -118,8 +118,8 @@
         display: none;
     }
 
-    /* 表示幅設定しか持たないページではバーごと消す */
-    .settings-bar:not(:has(.settings-group)) {
+    /* スマホ版ではルート別の設定欄も含めて従来どおりバーを隠す。 */
+    .settings-bar:not(:has(> .settings-group)) {
         display: none;
     }
 
@@ -376,17 +376,8 @@ html[data-compact="true"] .settings-group::-webkit-scrollbar {
 }
 
 html[data-compact="true"] .settings-group > .settings-label {
-    flex: 0 0 3.5rem;
-}
-
-html[data-compact="true"] .settings-group > .settings-buttons {
-    flex: 1;
-}
-
-html[data-compact="true"] .settings-group .width-btn {
-    flex: 1;
-    padding-inline: 0.35rem;
-    white-space: nowrap;
+    flex: 0 0 auto;
+    min-width: 3.2rem;
 }
 
 html[data-compact="true"] .detail-header,
@@ -546,7 +537,7 @@ html[data-layout^="mobile"] nav a {
     min-height: var(--bottom-nav-h);
     padding: 0.3rem 0.3rem;
     margin: 0;
-    font-size: 0.7rem;
+    font-size: 0.6rem;
     letter-spacing: 0;
     white-space: nowrap;
     border-top: 0.125rem solid transparent;
