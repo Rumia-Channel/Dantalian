@@ -324,6 +324,10 @@ test('phone hardware keeps bottom navigation when desktop mode forces a wide vie
         await mobile.goto(fixture.origin + '/login');
         await mobile.goto(fixture.origin + '/');
         await mobile.locator('nav').waitFor({ timeout: 5000 });
+        await mobile.locator('#book-grid').waitFor({ state: 'attached', timeout: 5000 });
+        assert.equal(await mobile.locator('#width-buttons').isVisible(), false);
+        assert.equal(await mobile.locator('.settings-bar > .settings-label').isVisible(), false);
+        assert.equal(await mobile.locator('#route-controls-slot .settings-group').first().isVisible(), true);
         const state = await mobile.evaluate(() => {
             const navigation = document.querySelector('nav');
             const style = getComputedStyle(navigation);
@@ -358,6 +362,9 @@ test('phone hardware keeps bottom navigation when desktop mode forces a wide vie
         assert.equal(state.position, 'fixed');
         assert.equal(state.bottom, '0px');
         assert.equal(state.iconDisplay, 'block');
+        await mobile.locator('#nav-register').click();
+        await mobile.locator('#register-form').waitFor({ timeout: 5000 });
+        assert.equal(await mobile.locator('#register-form').evaluate(el => getComputedStyle(el).flexDirection), 'column');
         await mobile.setViewportSize({ width: 915, height: 412 });
         await mobile.locator('html[data-layout="mobile-landscape"]').waitFor({ timeout: 5000 });
         assert.equal(await mobile.evaluate(() => getComputedStyle(document.documentElement).fontSize), '16px');
