@@ -103,14 +103,38 @@ jobs:
           SCCACHE_IDLE_TIMEOUT: "0"
         run: |
           : "${SCCACHE_WEBDAV_ENDPOINT:?}" "${SCCACHE_WEBDAV_USERNAME:?}" "${SCCACHE_WEBDAV_PASSWORD:?}" "${SCCACHE_WEBDAV_KEY_PREFIX:?}"
-          sccache --start-server
+          # Parallel branch/tag release jobs can otherwise hit the WebDAV backend in
+          # one burst. Spread the first attempt, retry with backoff, and never make
+          # the optional cache a build-blocking single point of failure.
+          sleep $((RANDOM % 15))
+          enabled=false
+          for attempt in 1 2 3; do
+            if sccache --start-server; then
+              enabled=true
+              break
+            fi
+            sccache --stop-server >/dev/null 2>&1 || true
+            if [ "$attempt" -lt 3 ]; then
+              sleep $((attempt * 10 + RANDOM % 10))
+            fi
+          done
+          if [ "$enabled" = true ]; then
+            echo "SCCACHE_SHARED_ENABLED=true" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Shared compilation cache unavailable; continuing without it."
+            echo "SCCACHE_SHARED_ENABLED=false" >> "$GITHUB_ENV"
+          fi
       - &enable-sccache
         name: Cache Rust compilations
         run: |
-          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
           echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
           if [ "$GITHUB_EVENT_NAME" = pull_request ] || [ "$GITHUB_ACTOR" = 'dependabot[bot]' ]; then
+            echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
             echo "SCCACHE_GHA_ENABLED=on" >> "$GITHUB_ENV"
+          elif [ "${SCCACHE_SHARED_ENABLED:-false}" = true ]; then
+            echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+          else
+            echo "::notice::Rust compilation cache is disabled for this job."
           fi
       - name: Fetch locked dependencies
         run: cargo fetch --locked
