@@ -481,6 +481,7 @@ html[data-compact="true"] .player-volslider {
    PC の狭いウィンドウでも layout が mobile になれば同じ安全な配置を使い、
    スマートフォンの desktop-site 表示では幅 980px の仮想 viewport でも維持する。 */
 html[data-layout^="mobile"] {
+    font-size: var(--phone-font-size, 100%);
     /* ボトムナビの実高さ。ミニプレイヤーの浮き位置にも使う */
     --bottom-nav-h: 3.4rem;
 }
@@ -534,7 +535,7 @@ html[data-layout^="mobile"] nav a {
     min-height: var(--bottom-nav-h);
     padding: 0.3rem 0.3rem;
     margin: 0;
-    font-size: 0.6rem;
+    font-size: 0.7rem;
     letter-spacing: 0;
     white-space: nowrap;
     border-top: 0.125rem solid transparent;

@@ -255,12 +255,18 @@
         const mobileLayout = profile === "smartphone" || (override !== "desktop" &&
             (compact || (profile === "unknown" && (media.legacyWide || media.legacyLandscape))));
         const layoutOrientation = viewport.orientation;
+        // PC版サイトの仮想幅による縮小だけを補う。ピンチズームやDPRには追従しない。
+        const width = positiveNumber(env.documentWidth) || viewport.width;
+        const screenWidth = positiveNumber(env.screenWidth);
+        const uiScale = profile === "smartphone" && screenWidth && screenWidth < 600 && width > screenWidth * 1.1
+            ? Math.min(3, width / screenWidth) : 1;
 
         return {
             os: OS_VALUES.includes(os) ? os : "unknown",
             reportedOs: OS_VALUES.includes(reportedOs) ? reportedOs : "unknown",
             device,
             orientation: layoutOrientation,
+            uiScale,
             input: inputInfo.input,
             displayMode,
             layout: `${mobileLayout ? "mobile" : "desktop"}-${layoutOrientation}`,
@@ -306,6 +312,8 @@
         rootElement.dataset.deviceConfidence = state.confidence;
         rootElement.dataset.deviceOverrideState = state.override;
         rootElement.dataset.compact = String(state.evidence.compact);
+        if (state.uiScale > 1) rootElement.style.setProperty("--phone-font-size", `${state.uiScale * 100}%`);
+        else rootElement.style.removeProperty("--phone-font-size");
         rootElement.dataset.touchUi = state.input === "touch" || state.input === "hybrid" ? "true" : "false";
     }
 
@@ -328,7 +336,7 @@
             const previous = state;
             state = classifyDeviceEnvironment(environment, { override: readStoredOverride(rootObject) });
             state.refreshReason = reason;
-            if (!previous || ["os", "device", "orientation", "layout", "input", "displayMode", "override", "confidence"]
+            if (!previous || ["os", "device", "orientation", "layout", "input", "displayMode", "override", "confidence", "uiScale"]
                 .some(key => previous[key] !== state[key]) || previous.evidence.compact !== state.evidence.compact
                 || previous.evidence.formFactor !== state.evidence.formFactor) {
                 applyStateToDocument(rootObject.document, state);

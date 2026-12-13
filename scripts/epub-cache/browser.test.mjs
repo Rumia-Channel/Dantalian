@@ -335,7 +335,9 @@ test('phone hardware keeps bottom navigation when desktop mode forces a wide vie
                 position: style.position,
                 bottom: style.bottom,
                 iconDisplay: getComputedStyle(icon).display,
-                cardMinWidth: rootStyle.getPropertyValue('--card-min-w').trim(),
+                textSize: parseFloat(rootStyle.fontSize) * screen.width / innerWidth,
+                tapHeight: navigation.querySelector('a').getBoundingClientRect().height * screen.width / innerWidth,
+                scrollWidth: document.documentElement.scrollWidth,
                 appWidth: document.querySelector('#app').getBoundingClientRect().width,
                 device: document.documentElement.dataset.device,
                 input: document.documentElement.dataset.input,
@@ -349,11 +351,16 @@ test('phone hardware keeps bottom navigation when desktop mode forces a wide vie
         assert.equal(state.input, 'touch');
         assert.equal(state.layout, 'mobile-portrait');
         assert.equal(state.screenForm, 'compact');
-        assert.equal(state.cardMinWidth, '5.5rem');
+        assert.ok(Math.abs(state.textSize - 16) < 0.1);
+        assert.ok(state.tapHeight >= 44);
+        assert.equal(state.scrollWidth, state.innerWidth);
         assert.equal(state.appWidth, 980);
         assert.equal(state.position, 'fixed');
         assert.equal(state.bottom, '0px');
         assert.equal(state.iconDisplay, 'block');
+        await mobile.setViewportSize({ width: 915, height: 412 });
+        await mobile.locator('html[data-layout="mobile-landscape"]').waitFor({ timeout: 5000 });
+        assert.equal(await mobile.evaluate(() => getComputedStyle(document.documentElement).fontSize), '16px');
     } finally {
         await desktopMode.close();
     }
