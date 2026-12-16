@@ -986,6 +986,14 @@ class PlayerEngine {
 
         this.audio.preload = "auto";
         this.audio.src = this._sourceCandidates[0] || "";
+        // スマートフォンのロック画面では ended 後に src を差し替えただけでは
+        // メディア要素の読み込み再開が次タスクへ回され、画面解除まで再生が
+        // 始まらないことがある。同期スタック内で load() を明示的に呼び出す。
+        try {
+            this.audio.load();
+        } catch (error) {
+            this._diag("media_load_error", { error, ...this._trackLogFields(entry.track) });
+        }
         this._setState("buffering");
         this._requestAudioPlay(reason, token, playRequestId);
         this._emit("trackchange", entry.track);
@@ -1028,6 +1036,11 @@ class PlayerEngine {
         this._updateNextCycleOrder();
         this._userPaused = false;
         if (this._hasUserActivation()) this._playActivationPending = true;
+        if (this._documentHidden()) {
+            // ロック画面からの操作でも開始できるよう、非表示時は同期遷移を使う。
+            this._playActivationPending = false;
+            return this._transitionToIndexSync({ index: this.index, order: null }, "next");
+        }
         this._loadCurrent(true);
         return true;
     }
@@ -1230,6 +1243,10 @@ class PlayerEngine {
         this._updateNextCycleOrder();
         this._userPaused = false;
         if (this._hasUserActivation()) this._playActivationPending = true;
+        if (this._documentHidden()) {
+            this._playActivationPending = false;
+            return this._transitionToIndexSync({ index: this.index, order: null }, "prev");
+        }
         this._loadCurrent(true);
         return true;
     }
@@ -1241,6 +1258,10 @@ class PlayerEngine {
         this._rebuildPlayOrder(this.index);
         this._userPaused = false;
         if (this._hasUserActivation()) this._playActivationPending = true;
+        if (this._documentHidden()) {
+            this._playActivationPending = false;
+            return this._transitionToIndexSync({ index: this.index, order: null }, "play_index");
+        }
         this._loadCurrent(true);
         return true;
     }
