@@ -100,4 +100,7 @@ if (!window.DANTALIAN_SPA) {
         narouCatalogueLoadedAt = Date.now();
         void refreshNarouCatalogue();
     });
+    window.addEventListener("pageshow", () => {
+        void refreshNarouCatalogue();
+    });
 }

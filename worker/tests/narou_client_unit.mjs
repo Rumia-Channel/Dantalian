@@ -16,12 +16,15 @@ test("narou-client.js is a classic script", () => {
 // is an optional localStorage stub for the offline snapshots.
 function loadClient(handler, storage, options = {}) {
   const requests = [];
+  const AbortControllerImpl = options.AbortController
+    ?? (typeof globalThis.AbortController === "function" ? globalThis.AbortController : undefined);
   const sandbox = {
     console,
     URL,
     URLSearchParams,
-    setTimeout,
-    clearTimeout,
+    setTimeout: options.setTimeout ?? setTimeout,
+    clearTimeout: options.clearTimeout ?? clearTimeout,
+    ...(AbortControllerImpl ? { AbortController: AbortControllerImpl } : {}),
     fetch: async (url, init) => {
       requests.push({ url: String(url), init });
       const result = await handler(String(url), init);
@@ -386,4 +389,49 @@ test("a cross-origin network failure still uses the offline snapshot while offli
   const result = await offline.client.loadCatalogue();
   assert.equal(result.state, "offline");
   assert.equal(result.items.length, 1);
+});
+
+test("a suspended narou.rs request times out instead of blocking catalogue refresh forever", async () => {
+  const storage = memoryStorage();
+  const seeded = loadClient(connectionHandler(() => novelsResponse([novelRow(1, ["sf"])], 1)), storage);
+  await seeded.client.loadCatalogue();
+  const timers = [];
+  let aborted = false;
+  const { client, requests } = loadClient((url, init) => {
+    if (url === "/api/narou/connection") return { status: 200, body: CONNECTION };
+    return new Promise((resolve, reject) => {
+      const fail = () => {
+        aborted = true;
+        reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+      };
+      if (init?.signal?.aborted) fail();
+      else init?.signal?.addEventListener("abort", fail);
+    });
+  }, storage, {
+    navigator: { onLine: false },
+    setTimeout: (fn, ms) => {
+      const handle = { fn, ms, cleared: false };
+      timers.push(handle);
+      return handle;
+    },
+    clearTimeout: (handle) => {
+      if (handle && typeof handle === "object") handle.cleared = true;
+    },
+  });
+  const pending = client.loadCatalogueOnce();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const active = timers.find((timer) => !timer.cleared);
+  assert.ok(active, "the cross-origin request has a timeout");
+  active.fn();
+  const result = await pending;
+  assert.equal(aborted, true);
+  assert.equal(result.state, "offline");
+  const before = requests.length;
+  const next = client.loadCatalogueOnce();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const nextTimer = timers.find((timer) => !timer.cleared);
+  assert.ok(requests.length > before, "the next refresh starts a fresh request");
+  assert.ok(nextTimer, "the fresh request has its own timeout");
+  nextTimer.fn();
+  assert.equal((await next).state, "offline");
 });

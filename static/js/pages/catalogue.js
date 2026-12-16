@@ -229,8 +229,9 @@ export async function mount(root, context) {
     }, 5 * 60 * 1000);
 
     let lastNarouRefreshAt = Date.now();
-    scope.on(document, "visibilitychange", () => {
+    const refreshNarouAfterResume = () => {
         if (document.visibilityState !== "visible") return;
+        if (Date.now() - lastNarouRefreshAt < 1000) return;
         if (!narouNeedsRecovery && catalogueReady
             && Date.now() - lastNarouRefreshAt < 60 * 1000) return;
         lastNarouRefreshAt = Date.now();
@@ -241,7 +242,10 @@ export async function mount(root, context) {
         if (typeof window.refreshNarouCatalogue === "function") {
             void window.refreshNarouCatalogue();
         }
-    });
+    };
+    scope.on(document, "visibilitychange", refreshNarouAfterResume);
+    scope.on(window, "pageshow", refreshNarouAfterResume);
+    scope.on(window, "focus", refreshNarouAfterResume);
 
     // オフラインからオンラインへ戻ったら、キャッシュ表示のまま待たずに
     // ローカル一覧と Web 小説一覧の両方を再取得する。

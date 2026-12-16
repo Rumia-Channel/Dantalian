@@ -20,6 +20,8 @@
     const NOVEL_SNAPSHOT_KEY = "dantalian_narou_novels_v1";
     // 書誌写しの LRU 上限 (古いものから削除する)。
     const NOVEL_SNAPSHOT_LIMIT = 50;
+    const NAROU_FETCH_TIMEOUT_MS = 20 * 1000;
+    const NAROU_REACHABILITY_TIMEOUT_MS = 8 * 1000;
 
     let catalogueRequest = null;
 
@@ -61,6 +63,31 @@
         }
     }
 
+    function fetchWithTimeout(input, init = undefined, timeoutMs = NAROU_FETCH_TIMEOUT_MS) {
+        if (typeof AbortController !== "function" || typeof setTimeout !== "function") {
+            return fetch(input, init);
+        }
+        const controller = new AbortController();
+        const options = { ...(init || {}), signal: controller.signal };
+        const timer = setTimeout(() => {
+            try { controller.abort(); } catch {}
+        }, timeoutMs);
+        let request;
+        try {
+            request = fetch(input, options);
+        } catch (error) {
+            if (typeof clearTimeout === "function") clearTimeout(timer);
+            throw error;
+        }
+        if (!request || typeof request.finally !== "function") {
+            if (typeof clearTimeout === "function") clearTimeout(timer);
+            return request;
+        }
+        return request.finally(() => {
+            if (typeof clearTimeout === "function") clearTimeout(timer);
+        });
+    }
+
     // クロスオリジン fetch の reject は、実際のオフライン以外に
     // 認証リダイレクト・CORS 設定不足・証明書問題でも起こる。
     // no-cors で到達性だけ確認し、到達できるならオフラインキャッシュへ
@@ -74,13 +101,13 @@
         }
         if (typeof fetch !== "function") return false;
         try {
-            await fetch(url.href, {
+            await fetchWithTimeout(url.href, {
                 method: "GET",
                 mode: "no-cors",
                 credentials: "include",
                 cache: "no-store",
                 redirect: "follow",
-            });
+            }, NAROU_REACHABILITY_TIMEOUT_MS);
             return true;
         } catch {
             return false;
@@ -106,7 +133,7 @@
     async function fetchConnection() {
         let response;
         try {
-            response = await fetch("/api/narou/connection", { cache: "no-store" });
+            response = await fetchWithTimeout("/api/narou/connection", { cache: "no-store" });
         } catch (networkError) {
             const error = markNetworkError(networkError);
             // network error のときだけ保存済みの接続へフォールバックする。
@@ -163,7 +190,7 @@
     async function readJson(connection, path, params) {
         let response;
         try {
-            response = await fetch(readUrl(connection, path, params), {
+            response = await fetchWithTimeout(readUrl(connection, path, params), {
                 cache: "no-store",
                 credentials: "include",
                 referrerPolicy: "no-referrer",
