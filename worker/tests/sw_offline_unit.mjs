@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import vm from "node:vm";
 
 const sourceUrl = new URL("../../static/sw.js", import.meta.url);
@@ -464,6 +464,13 @@ test("install precaches the shell html, its assets and the SPA's lazy assets", a
   // "/" の HTML に載っている資産と遅延資産の成功分が先読みされる。
   assert.ok(keys.includes(`${ORIGIN}/js/theme.js?v=${VERSION}`));
   assert.ok(keys.includes(`${ORIGIN}/js/pages/catalogue.js?v=${VERSION}`));
+  // 一覧画面などが遅延読み込みする CSS も完全オフライン起動に必要。
+  for (const css of ["book-card", "detail", "form", "licenses", "music", "playlist", "series"]) {
+    assert.ok(keys.includes(`${ORIGIN}/css/${css}.css?v=${VERSION}`), `${css}.css must be precached`);
+  }
+  // CSS の @font-face が参照するバージョンなしフォントもキャッシュする。
+  assert.ok(keys.includes(`${ORIGIN}/fonts/MaterialIcons-Regular.ttf`));
+  assert.ok(keys.includes(`${ORIGIN}/fonts/MaterialIconsOutlined-Regular.otf`));
   assert.ok(keys.includes(`${ORIGIN}/js/reader/adapter.js?v=${VERSION}`));
   assert.ok(keys.includes(`${ORIGIN}/js/narou-catalogue.js?v=${VERSION}`));
   // 失敗・バージョン不一致の遅延資産はキャッシュに入れず、インストールも壊さない。
@@ -475,4 +482,35 @@ test("install precaches the shell html, its assets and the SPA's lazy assets", a
   assert.ok(keys.includes(`${ORIGIN}/js/reader/managed-embedded-adapter.js?v=${VERSION}`));
   assert.ok(keys.includes(`${ORIGIN}/js/reader-launch.js?v=${VERSION}`));
   assert.ok(keys.includes(`${ORIGIN}/css/reader-embed.css?v=${VERSION}`));
+});
+
+test("SHELL_LAZY_ASSETS covers every lazily loaded SPA script and stylesheet", async () => {
+  const block = source.match(/const SHELL_LAZY_ASSETS = \[([\s\S]*?)\];/);
+  assert.ok(block, "SHELL_LAZY_ASSETS is declared");
+  const listed = new Set([...block[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]));
+  const pagesDir = new URL("../../static/js/pages/", import.meta.url);
+  const required = new Set();
+  for (const name of (await readdir(pagesDir)).filter((file) => file.endsWith(".js"))) {
+    const text = await readFile(new URL(name, pagesDir), "utf8");
+    for (const match of text.matchAll(/loadClassicScript\(\s*"([^"]+)"/g)) required.add(match[1]);
+    for (const block of text.matchAll(/loadStyles\(\s*\[([\s\S]*?)\]\s*\)/g)) {
+      for (const match of block[1].matchAll(/"([^"]+)"/g)) required.add(match[1]);
+    }
+  }
+  assert.ok(required.size > 0, "page modules declare lazy assets");
+  for (const path of required) {
+    assert.ok(listed.has(path), `${path} must be listed in SHELL_LAZY_ASSETS`);
+  }
+});
+
+test("unversioned font requests are served from the shell cache offline", async () => {
+  const sw = loadServiceWorker({ network: networkError });
+  const cache = await sw.sandbox.caches.open(SHELL_CACHE);
+  const fontUrl = `${ORIGIN}/fonts/MaterialIcons-Regular.ttf`;
+  await cache.put(fontUrl, new Response("font bytes"));
+  const event = await fireFetch(sw, { url: fontUrl });
+  assert.equal(event.responded, true);
+  const response = await event.responsePromise;
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "font bytes");
 });
