@@ -38,10 +38,68 @@
         } catch {}
     }
 
-    // オフライン判定は fetch の reject (error.status も error.authRequired も
-    // 未設定) のみ。HTTP エラーでは絶対に写しを返さない。
+    // オフライン判定は fetch 自体の reject のみ。HTTP エラーや
+    // アプリケーション/検証エラーでは絶対に写しを返さない。
     function isNetworkError(error) {
-        return !error || (error.status === undefined && error.authRequired === undefined);
+        return Boolean(error && error.network === true);
+    }
+
+    function markNetworkError(error, crossOrigin = false) {
+        const value = error && typeof error === "object" ? error : new Error(String(error || "Failed to fetch"));
+        try {
+            value.network = true;
+            if (crossOrigin) value.crossOrigin = true;
+        } catch {}
+        return value;
+    }
+
+    function browserOffline() {
+        try {
+            return typeof navigator !== "undefined" && navigator && navigator.onLine === false;
+        } catch {
+            return false;
+        }
+    }
+
+    // クロスオリジン fetch の reject は、実際のオフライン以外に
+    // 認証リダイレクト・CORS 設定不足・証明書問題でも起こる。
+    // no-cors で到達性だけ確認し、到達できるならオフラインキャッシュへ
+    // フォールバックせずエラーとして扱う。
+    async function crossOriginReachable(connection) {
+        let url;
+        try {
+            url = new URL(connection && connection.api_base ? connection.api_base : connection && connection.source);
+        } catch {
+            return false;
+        }
+        if (typeof fetch !== "function") return false;
+        try {
+            await fetch(url.href, {
+                method: "GET",
+                mode: "no-cors",
+                credentials: "include",
+                cache: "no-store",
+                redirect: "follow",
+            });
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    async function shouldFallbackToOffline(error, connection) {
+        if (!isNetworkError(error)) return false;
+        if (!error.crossOrigin) return true;
+        if (browserOffline()) return true;
+        if (!connection) return true;
+        if (await crossOriginReachable(connection)) {
+            try {
+                error.authRequired = true;
+                error.message = "narou.rs に接続できませんでした。ログイン状態または CORS 設定を確認してください。";
+            } catch {}
+            return false;
+        }
+        return true;
     }
 
     // Dantalian の接続情報（認証は含まれない）。
@@ -50,12 +108,13 @@
         try {
             response = await fetch("/api/narou/connection", { cache: "no-store" });
         } catch (networkError) {
+            const error = markNetworkError(networkError);
             // network error のときだけ保存済みの接続へフォールバックする。
             const snapshot = readStorageJson(CONNECTION_SNAPSHOT_KEY);
             if (snapshot && snapshot.connection && typeof snapshot.connection === "object") {
                 return snapshot.connection;
             }
-            throw networkError;
+            throw error;
         }
         const payload = await response.json().catch(() => null);
         if (!response.ok) {
@@ -102,11 +161,16 @@
 
     // 既存ユーザー認証で直接読む。長期認証ヘッダーも access_token も載せない。
     async function readJson(connection, path, params) {
-        const response = await fetch(readUrl(connection, path, params), {
-            cache: "no-store",
-            credentials: "include",
-            referrerPolicy: "no-referrer",
-        });
+        let response;
+        try {
+            response = await fetch(readUrl(connection, path, params), {
+                cache: "no-store",
+                credentials: "include",
+                referrerPolicy: "no-referrer",
+            });
+        } catch (networkError) {
+            throw markNetworkError(networkError, true);
+        }
         const payload = await response.json().catch(() => null);
         if (!response.ok) {
             const error = new Error(upstreamError(payload, response.status));
@@ -125,10 +189,14 @@
     async function fetchFavouriteTags(connection) {
         const payload = await readJson(connection, FAVOURITE_TAGS_PATH);
         if (payload.success === false) {
-            throw new Error(payload.message || "narou.rs のお気に入りタグを取得できませんでした。");
+            const error = new Error(payload.message || "narou.rs のお気に入りタグを取得できませんでした。");
+            error.status = 200;
+            throw error;
         }
         if (payload.success !== true || !Array.isArray(payload.tags)) {
-            throw new Error("お気に入りタグの応答が不正です。");
+            const error = new Error("お気に入りタグの応答が不正です。");
+            error.status = 200;
+            throw error;
         }
         return payload.tags.filter((tag) => typeof tag === "string" && tag.trim());
     }
@@ -275,7 +343,11 @@
                 "/novels",
                 memberParams(member, globalExclusions, offset),
             );
-            if (!Array.isArray(payload.data)) throw new Error("小説一覧の応答が不正です。");
+            if (!Array.isArray(payload.data)) {
+                const error = new Error(upstreamError(payload, 200));
+                error.status = 200;
+                throw error;
+            }
             novels.push(...payload.data);
             if (typeof payload.records_filtered === "number" && Number.isFinite(payload.records_filtered)) {
                 filtered = Math.max(0, payload.records_filtered);
@@ -370,8 +442,8 @@
     // network error のときだけ保存済みカタログを { state: "offline" } で返す。
     // HTTP エラー (status/authRequired 付き) では null を返して呼び出し元が
     // そのまま throw できるようにする。
-    function offlineCatalogueResult(error) {
-        if (!isNetworkError(error)) return null;
+    async function offlineCatalogueResult(error, connection = null) {
+        if (!(await shouldFallbackToOffline(error, connection))) return null;
         const snapshot = readStorageJson(CATALOGUE_SNAPSHOT_KEY);
         if (!snapshot || !Array.isArray(snapshot.items)) return null;
         const result = {
@@ -391,7 +463,7 @@
         try {
             connection = await fetchConnection();
         } catch (error) {
-            const offline = offlineCatalogueResult(error);
+            const offline = await offlineCatalogueResult(error);
             if (offline) return offline;
             throw error;
         }
@@ -449,7 +521,7 @@
             saveCatalogueSnapshot(items, tags, connection);
             return result;
         } catch (error) {
-            const offline = offlineCatalogueResult(error);
+            const offline = await offlineCatalogueResult(error, connection);
             if (offline) return offline;
             // 認証・通信の失敗からログインリンクを出せるようにする。
             error.connection = connection;
@@ -499,8 +571,8 @@
     }
 
     // network error かつ書誌の写しがあるときだけオフライン結果を返す。
-    function offlineNovelResult(novelId, error) {
-        if (!isNetworkError(error)) return null;
+    async function offlineNovelResult(novelId, error, connection) {
+        if (!(await shouldFallbackToOffline(error, connection))) return null;
         const novel = cachedNovel(novelId);
         if (!novel) return null;
         return { novel, connection: savedConnection(), offline: true };
@@ -515,7 +587,7 @@
         try {
             connection = await fetchConnection();
         } catch (error) {
-            const offline = offlineNovelResult(novelId, error);
+            const offline = await offlineNovelResult(novelId, error, null);
             if (offline) return offline;
             throw error;
         }
@@ -527,7 +599,7 @@
             rememberNovel(novelId, novel);
             return { novel, connection };
         } catch (error) {
-            const offline = offlineNovelResult(novelId, error);
+            const offline = await offlineNovelResult(novelId, error, connection);
             if (offline) return offline;
             // 認証・通信の失敗からログインリンクを出せるようにする。
             error.connection = connection;
