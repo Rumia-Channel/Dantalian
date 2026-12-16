@@ -47,22 +47,44 @@ function spaNavigationStatement(url) {
     return `window.DantalianApp&&window.DantalianApp.router?void window.DantalianApp.router.navigate('${escaped}'):location.href='${escaped}'`;
 }
 
+function offlineItemUnavailable(item) {
+    const api = window.OfflineAvailability;
+    return Boolean(api && typeof api.isItemAvailableOffline === "function" && !api.isItemAvailableOffline(item));
+}
+
 function catalogueItemClickHandler(item) {
     if (item.sourceType === "cd") return `showCdDetail(${item.originalId})`;
-    if (item.sourceType === "narou") return spaNavigationStatement(narouReaderUrl(item.narou_id));
+    if (item.sourceType === "narou") {
+        if (offlineItemUnavailable(item)) return "return false";
+        return spaNavigationStatement(narouReaderUrl(item.narou_id));
+    }
     if (document.body.dataset.catalogue !== "books" || !isCatalogueBook(item)) return `showDetail(${item.id})`;
+    if (offlineItemUnavailable(item)) return "return false";
     return spaNavigationStatement(bookReaderUrl(item.id));
 }
 
 function renderBookFileList(book, editable = false) {
     const prefix = editable ? "edit" : "detail";
     if (!book.files?.length) return `<div class="${prefix}-epub-empty">ファイル未登録</div>`;
-    return book.files.map((file) => `<div class="${prefix}-epub-${editable ? "current" : "info"}">
+    const offlineApi = window.OfflineAvailability;
+    return book.files.map((file) => {
+        const unavailable = !editable && offlineApi && typeof offlineApi.isBookFileAvailableOffline === "function"
+            ? !offlineApi.isBookFileAvailableOffline(file)
+            : false;
+        const unavailableClass = unavailable ? " is-offline-unavailable" : "";
+        const readLink = unavailable
+            ? `<a class="btn btn-xs btn-outline-accent" href="#" aria-disabled="true" tabindex="-1" onclick="event.preventDefault();return false;" title="オフラインのため開けません（キャッシュ未保存）">読む</a>`
+            : `<a class="btn btn-xs btn-outline-accent" href="${escapeAttr(bookReaderUrl(book.id, file.id))}">読む</a>`;
+        const downloadLink = unavailable
+            ? `<a class="btn btn-xs btn-ghost" href="#" aria-disabled="true" tabindex="-1" onclick="event.preventDefault();return false;" title="オフラインのためダウンロードできません">ダウンロード</a>`
+            : `<a class="btn btn-xs btn-ghost" href="/epubs/${encodeURIComponent(file.file_hash)}" download="${escapeAttr(file.file_name)}">ダウンロード</a>`;
+        return `<div class="${prefix}-epub-${editable ? "current" : "info"}${unavailableClass}">
         <span class="${prefix}-epub-name">${escapeHtml(file.file_name)}</span>
-        <a class="btn btn-xs btn-outline-accent" href="${escapeAttr(bookReaderUrl(book.id, file.id))}">読む</a>
-        <a class="btn btn-xs btn-ghost" href="/epubs/${encodeURIComponent(file.file_hash)}" download="${escapeAttr(file.file_name)}">ダウンロード</a>
+        ${readLink}
+        ${downloadLink}
         ${editable ? `<button type="button" class="btn btn-xs btn-outline-danger" onclick="deleteBookFile(${book.id}, ${file.id})">削除</button>` : ""}
-    </div>`).join("");
+    </div>`;
+    }).join("");
 }
 
 function dlsiteWorkUrl(productId) {

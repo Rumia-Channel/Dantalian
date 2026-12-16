@@ -145,6 +145,7 @@ export async function mount(root, context) {
     let allAlbums = [];
 
     const albumMediaType = (cd) => (cd.media_type === "audiobook" ? "audiobook" : "cd");
+    const offlineApi = () => window.OfflineAvailability || null;
     const playableAlbums = () => allAlbums.filter((cd) => (cd.tracks || []).some((t) => t.file_hash));
     const filteredMedia = () => {
         const list = playableAlbums();
@@ -174,23 +175,34 @@ export async function mount(root, context) {
         const cover = cd.cover_url
             ? `<img class="music-album-cover" src="/images/${window.escapeAttr(cd.cover_url)}" alt="${window.escapeAttr(cd.title)}" loading="lazy">`
             : '<div class="music-album-coverfallback"><span class="material-icons">album</span></div>';
-        const trackCount = (cd.tracks || []).filter((t) => t.file_hash).length;
+        const trackTracks = (cd.tracks || []).filter((t) => t.file_hash);
+        const trackCount = trackTracks.length;
+        const api = offlineApi();
+        const offline = Boolean(api && typeof api.isOffline === "function" && api.isOffline());
+        const unavailable = Boolean(api && typeof api.isAlbumAvailableOffline === "function"
+            && !api.isAlbumAvailableOffline(cd));
+        const cachedCount = offline && api && typeof api.isTrackAvailableOffline === "function"
+            ? trackTracks.filter((track) => api.isTrackAvailableOffline(track)).length
+            : trackCount;
         const artistName = typeof window.getCdArtistName === "function" ? window.getCdArtistName(cd) : "";
         const artist = artistName ? window.escapeHtml(artistName) : "&nbsp;";
+        const meta = offline && !unavailable && cachedCount < trackCount
+            ? `${cachedCount}/${trackCount} 曲キャッシュ`
+            : `${trackCount} 曲`;
         return `
-        <div class="music-album" data-cd-id="${cd.id}" tabindex="0" role="button" aria-label="${window.escapeAttr(cd.title)} を表示">
+        <div class="music-album${unavailable ? " is-offline-unavailable" : ""}" data-cd-id="${cd.id}" tabindex="${unavailable ? "-1" : "0"}" role="button" aria-label="${window.escapeAttr(cd.title)} を表示"${unavailable ? ' aria-disabled="true" title="オフラインのため再生できません（キャッシュ未保存）"' : ""}>
             <div class="music-album-coverwrap">
                 ${cover}
                 ${badge}
                 <div class="music-album-play">
-                    <button type="button" class="music-album-play-btn" data-album-action="play" aria-label="${window.escapeAttr(cd.title)}を再生">
+                    <button type="button" class="music-album-play-btn" data-album-action="play"${unavailable ? ' disabled title="オフラインのため再生できません（キャッシュ未保存）"' : ''} aria-label="${window.escapeAttr(cd.title)}を再生">
                         <span class="material-icons">play_arrow</span>
                     </button>
                 </div>
             </div>
             <div class="music-album-name">${window.escapeHtml(cd.title)}</div>
             <div class="music-album-artist">${artist}</div>
-            <div class="music-album-meta">${trackCount} 曲</div>
+            <div class="music-album-meta">${meta}</div>
         </div>`;
     };
     const renderArtistGroup = (key, label, count, cardsHtml, isNone) => {
@@ -268,6 +280,8 @@ export async function mount(root, context) {
     scope.track(() => {
         if (window.renderGrid === renderGrid) delete window.renderGrid;
     });
+    scope.on(window, "dantalian:offline-change", () => renderGrid());
+    scope.on(window, "dantalian:offline-availability", () => renderGrid());
 
     const openAlbum = (cdId, autoplay) => {
         if (!player) return;
@@ -337,6 +351,7 @@ export async function mount(root, context) {
 
         const card = e.target.closest(".music-album");
         if (!card) return;
+        if (card.classList.contains("is-offline-unavailable")) return;
         const playlistId = card.dataset.playlistId;
         if (playlistId) {
             if (e.target.closest('[data-playlist-action="edit"]')) {
@@ -368,6 +383,7 @@ export async function mount(root, context) {
         if (e.target.closest(".author-group-header")) return;
         const card = e.target.closest(".music-album");
         if (!card) return;
+        if (card.classList.contains("is-offline-unavailable")) return;
         e.preventDefault();
         if (card.dataset.playlistId && typeof window.openPlaylist === "function") {
             window.openPlaylist(card.dataset.playlistId);
@@ -441,6 +457,9 @@ export async function mount(root, context) {
     scope.track(unsubStore);
 
     await loadMusic();
+    if (window.OfflineAvailability && typeof window.OfflineAvailability.refresh === "function") {
+        void window.OfflineAvailability.refresh();
+    }
 
     return {
         dispose() {

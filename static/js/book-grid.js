@@ -10,6 +10,10 @@ let bookSearchClear = null;
 let currentSearchQuery = "";
 let collapsedAuthorGroups = new Set();
 
+function offlineAvailabilityApi() {
+    return window.OfflineAvailability || null;
+}
+
 function loadCollapsedAuthorGroups() {
     try {
         const saved = JSON.parse(localStorage.getItem(`${catalogueStoragePrefix}_collapsed_author_groups`) || "[]");
@@ -201,6 +205,14 @@ function mountBookGrid(options = {}) {
             }
             saveCollapsedAuthorGroups();
         }, listenOpts);
+    }
+
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+        const rerenderOfflineState = () => {
+            if (typeof renderItems === "function") renderItems();
+        };
+        window.addEventListener("dantalian:offline-change", rerenderOfflineState, listenOpts);
+        window.addEventListener("dantalian:offline-availability", rerenderOfflineState, listenOpts);
     }
 
     return {
@@ -458,12 +470,23 @@ function renderBookCard(item) {
     const mediaBadge = isNarou
         ? '<span class="media-badge media-badge--web">Web</span>'
         : (mediaBadges[mediaType] ? `<span class="media-badge media-badge--${mediaType}">${mediaBadges[mediaType]}</span>` : "");
+    const offlineApi = offlineAvailabilityApi();
+    const bookUnavailable = Boolean(offlineApi && typeof offlineApi.isBookAvailableOffline === "function"
+        && !offlineApi.isBookAvailableOffline(item));
     const readsBook = isBooksCatalogue && isCatalogueBook(item);
     const clickHandler = catalogueItemClickHandler(item);
-    const readHref = isNarou ? narouReaderUrl(item.narou_id) : bookReaderUrl(item.id);
+    let readHref = isNarou ? narouReaderUrl(item.narou_id) : bookReaderUrl(item.id);
+    if (!isNarou && offlineApi && typeof offlineApi.isOffline === "function" && offlineApi.isOffline()
+        && typeof offlineApi.isBookFileAvailableOffline === "function" && Array.isArray(item.files)) {
+        const cachedFile = item.files.find((file) => file && offlineApi.isBookFileAvailableOffline(file));
+        if (cachedFile) readHref = bookReaderUrl(item.id, cachedFile.id);
+    }
+    const cardClass = `book-card${bookUnavailable ? " is-offline-unavailable" : ""}`;
     const cardOpening = readsBook
-        ? `<div class="book-card"><a class="book-card-read" href="${escapeAttr(readHref)}" aria-label="${escapeAttr(item.title)}を読む">`
-        : `<div class="book-card" role="button" tabindex="0" aria-label="${escapeAttr(item.title)}を表示" onclick="${clickHandler}" onkeydown="if(event.target===this&&(event.key==='Enter'||event.key===' ')){event.preventDefault();this.click();}">`;
+        ? (bookUnavailable
+            ? `<div class="${cardClass}"><a class="book-card-read" href="#" aria-disabled="true" tabindex="-1" onclick="event.preventDefault();return false;" aria-label="${escapeAttr(item.title)}（オフラインのため開けません）" title="オフラインのため開けません（キャッシュ未保存）">`
+            : `<div class="${cardClass}"><a class="book-card-read" href="${escapeAttr(readHref)}" aria-label="${escapeAttr(item.title)}を読む">`)
+        : `<div class="${cardClass}" role="button" tabindex="${bookUnavailable && isNarou ? "-1" : "0"}" aria-label="${escapeAttr(item.title)}を表示"${bookUnavailable && isNarou ? ' aria-disabled="true" title="オフラインのため開けません（キャッシュ未保存）"' : ""} onclick="${clickHandler}" onkeydown="if(event.target===this&&(event.key==='Enter'||event.key===' ')){event.preventDefault();this.click();}">`;
     const authorLabel = item.sourceType === "book"
         ? getBookAuthorLabel(item)
         : (item.authors || []).map((author) => author.name).join(", ");
@@ -531,6 +554,11 @@ function renderCdCard(item) {
     const mediaBadges = { cd: "CD", audiobook: "AB" };
     const mediaBadge = mediaBadges[mediaType] ? `<span class="media-badge media-badge--${mediaType}">${mediaBadges[mediaType]}</span>` : "";
 
+    const offlineApi = offlineAvailabilityApi();
+    const offline = Boolean(offlineApi && typeof offlineApi.isOffline === "function" && offlineApi.isOffline());
+    const albumUnavailable = Boolean(offlineApi && typeof offlineApi.isAlbumAvailableOffline === "function"
+        && !offlineApi.isAlbumAvailableOffline(item));
+
     let discCount = item.disc_count || 1;
     let tracks = item.tracks || [];
     if (tracks.length > 0) {
@@ -546,19 +574,32 @@ function renderCdCard(item) {
 
         const lines = shown.map((t) => {
             const hasAudio = t.file_hash ? ' cd-card-track-has-audio' : '';
+            const trackUnavailable = Boolean(offline && t.file_hash && offlineApi
+                && typeof offlineApi.isTrackAvailableOffline === "function"
+                && !offlineApi.isTrackAvailableOffline(t));
             const trackNumber = String(t.track_number).padStart(2, "0");
             const fallbackFileName = `${item.title}-${trackNumber}`;
             const audioUrl = t.file_hash ? `/audio/${encodeURIComponent(t.file_hash)}` : "";
+            const downloadAction = trackUnavailable
+                ? `<a class="cd-card-track-action" href="#" aria-disabled="true" tabindex="-1" onclick="event.stopPropagation();event.preventDefault();return false;" aria-label="${escapeAttr(t.title)}をダウンロード" title="オフラインのためダウンロードできません">
+                            <span class="material-icons" aria-hidden="true">download</span>
+                        </a>`
+                : `<a class="cd-card-track-action" href="${audioUrl}" download="${escapeAttr(t.file_name || fallbackFileName)}" onclick="event.stopPropagation()" aria-label="${escapeAttr(t.title)}をダウンロード">
+                            <span class="material-icons" aria-hidden="true">download</span>
+                        </a>`;
+            const previewAction = trackUnavailable
+                ? `<button type="button" class="cd-card-track-action" disabled aria-label="${escapeAttr(t.title)}を再生" title="オフラインのため再生できません（キャッシュ未保存）">
+                            <span class="material-icons" aria-hidden="true">play_arrow</span>
+                        </button>`
+                : `<button type="button" class="cd-card-track-action" onclick="event.stopPropagation();playPreviewAudio('${audioUrl}',${jsStringAttr(t.title)},this,${escapeAttr(JSON.stringify({ file_hash: t.file_hash, file_name: t.file_name || "" }))})" aria-label="${escapeAttr(t.title)}を再生">
+                            <span class="material-icons" aria-hidden="true">play_arrow</span>
+                        </button>`;
             const audioActions = t.file_hash ? `
                     <span class="cd-card-track-actions">
-                        <button type="button" class="cd-card-track-action" onclick="event.stopPropagation();playPreviewAudio('${audioUrl}',${jsStringAttr(t.title)},this)" aria-label="${escapeAttr(t.title)}を再生">
-                            <span class="material-icons" aria-hidden="true">play_arrow</span>
-                        </button>
-                        <a class="cd-card-track-action" href="${audioUrl}" download="${escapeAttr(t.file_name || fallbackFileName)}" onclick="event.stopPropagation()" aria-label="${escapeAttr(t.title)}をダウンロード">
-                            <span class="material-icons" aria-hidden="true">download</span>
-                        </a>
+                        ${previewAction}
+                        ${downloadAction}
                     </span>` : "";
-            return `<span class="cd-card-track${hasAudio}">
+            return `<span class="cd-card-track${hasAudio}${trackUnavailable ? " is-offline-unavailable" : ""}">
                 <span class="cd-card-track-copy">${trackNumber}. ${escapeHtml(t.title)}${t.duration ? ` <span class="cd-card-duration">${escapeHtml(t.duration)}</span>` : ""}</span>
                 ${audioActions}
             </span>`;
@@ -591,18 +632,18 @@ function renderCdCard(item) {
     const hasAudio = tracks.some((track) => track.file_hash);
     const actionsHtml = hasAudio ? `
             <div class="cd-card-actions">
-                <button type="button" class="cd-card-action cd-card-action--play" onclick="event.stopPropagation();openCdPlayer(${item.originalId})">
+                <button type="button" class="cd-card-action cd-card-action--play"${albumUnavailable ? ' disabled title="オフラインのため再生できません（キャッシュ未保存）"' : ''} onclick="event.stopPropagation();openCdPlayer(${item.originalId})">
                     <span class="material-icons" aria-hidden="true">play_arrow</span>
                     <span>再生</span>
                 </button>
-                <button type="button" class="cd-card-action cd-card-action--download" onclick="event.stopPropagation();downloadCdOriginals(${item.originalId})" title="CD内の原音トラックをまとめてダウンロード">
+                <button type="button" class="cd-card-action cd-card-action--download"${offline ? ' disabled title="オフラインのためダウンロードできません"' : ' title="CD内の原音トラックをまとめてダウンロード"'} onclick="event.stopPropagation();downloadCdOriginals(${item.originalId})">
                     <span class="material-icons" aria-hidden="true">download</span>
                     <span>CD DL</span>
                 </button>
             </div>` : "";
 
     return `
-    <div class="book-card cd-card-v" onclick="showCdDetail(${item.originalId})">
+    <div class="book-card cd-card-v${albumUnavailable ? " is-offline-unavailable" : ""}" onclick="showCdDetail(${item.originalId})">
         ${
             item.cover_url
                 ? `<img class="book-cover" src="/images/${escapeAttr(item.cover_url)}" alt="${escapeAttr(item.title)}" loading="lazy">`
@@ -625,8 +666,11 @@ function renderSeriesCard(series, books) {
             : '<div class="book-cover-placeholder"></div>'
     ).join("");
 
+    const offlineApi = offlineAvailabilityApi();
+    const unavailable = Boolean(offlineApi && typeof offlineApi.isItemAvailableOffline === "function"
+        && books.length > 0 && !books.some((book) => offlineApi.isItemAvailableOffline(book)));
     return `
-    <div class="series-card" onclick="showSeriesModal(${series.series_id})">
+    <div class="series-card${unavailable ? " is-offline-unavailable" : ""}" onclick="showSeriesModal(${series.series_id})">
         <div class="series-covers">${coversHtml}</div>
         <div class="series-info">
             <div class="series-label">シリーズ</div>
@@ -657,8 +701,11 @@ function renderGrandSeriesCard(gs, books) {
     if (directCdCount > 0) subInfo.push(`${directCdCount}枚`);
     const subInfoStr = subInfo.join(" + ");
 
+    const offlineApi = offlineAvailabilityApi();
+    const unavailable = Boolean(offlineApi && typeof offlineApi.isItemAvailableOffline === "function"
+        && books.length > 0 && !books.some((book) => offlineApi.isItemAvailableOffline(book)));
     return `
-    <div class="grand-series-card" onclick="showGrandSeriesModal(${gs.id})">
+    <div class="grand-series-card${unavailable ? " is-offline-unavailable" : ""}" onclick="showGrandSeriesModal(${gs.id})">
         <div class="series-covers grand-series-covers">${coversHtml}</div>
         <div class="series-info">
             <div class="series-label grand-label">大シリーズ</div>

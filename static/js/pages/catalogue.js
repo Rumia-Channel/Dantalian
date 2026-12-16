@@ -134,6 +134,10 @@ export async function mount(root, context) {
         return { dispose() {} };
     }
 
+    if (window.OfflineAvailability && typeof window.OfflineAvailability.refresh === "function") {
+        void window.OfflineAvailability.refresh();
+    }
+
     renderTemplate(root, booksOnly);
     renderCatalogueControls(controlsSlot, booksOnly, scope, services.settings);
 
@@ -208,7 +212,10 @@ export async function mount(root, context) {
         if (window.refreshHome) delete window.refreshHome;
     });
 
-    scope.on(document, "dantalian:narou-catalogue", () => {
+    let narouNeedsRecovery = false;
+    scope.on(document, "dantalian:narou-catalogue", (event) => {
+        const detail = event && event.detail;
+        narouNeedsRecovery = !detail || detail.state === "offline";
         if (scope.isActive() && catalogueReady && typeof window.renderItems === "function") {
             window.renderItems();
         }
@@ -224,11 +231,24 @@ export async function mount(root, context) {
     let lastNarouRefreshAt = Date.now();
     scope.on(document, "visibilitychange", () => {
         if (document.visibilityState !== "visible") return;
-        if (Date.now() - lastNarouRefreshAt < 60 * 1000) return;
+        if (!narouNeedsRecovery && catalogueReady
+            && Date.now() - lastNarouRefreshAt < 60 * 1000) return;
         lastNarouRefreshAt = Date.now();
+        if (!catalogueReady) {
+            void loadCatalogue({ force: true });
+            return;
+        }
         if (typeof window.refreshNarouCatalogue === "function") {
             void window.refreshNarouCatalogue();
         }
+    });
+
+    // オフラインからオンラインへ戻ったら、キャッシュ表示のまま待たずに
+    // ローカル一覧と Web 小説一覧の両方を再取得する。
+    scope.on(window, "online", () => {
+        if (!scope.isActive()) return;
+        lastNarouRefreshAt = Date.now();
+        void loadCatalogue({ force: true });
     });
 
     const unsubStore = services.library.subscribe((event) => {

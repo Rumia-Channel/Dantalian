@@ -22,6 +22,19 @@
 
     let dbPromise = null;
 
+    function notifyChanged() {
+        try {
+            const target = globalThis;
+            if (!target || typeof target.dispatchEvent !== "function") return;
+            const event = typeof CustomEvent === "function"
+                ? new CustomEvent("dantalian:epub-cache-changed")
+                : new Event("dantalian:epub-cache-changed");
+            target.dispatchEvent(event);
+        } catch {
+            // 通知できない環境ではキャッシュ操作自体を失敗させない。
+        }
+    }
+
     // ---------------------------------------------------------------------
     // 小さな補助
     // ---------------------------------------------------------------------
@@ -295,6 +308,33 @@
         }));
     }
 
+    // 保存済みエントリの管理情報だけを列挙する（本体 Blob は読み出さない）。
+    // オフライン時のキャッシュ有無表示など、一覧判定用。
+    function list() {
+        return openDb().then((db) => runTransaction(db, [STORE_ENTRIES], "readonly", (transaction, done) => {
+            const items = [];
+            const request = transaction.objectStore(STORE_ENTRIES).openCursor();
+            request.onsuccess = () => {
+                const cursor = request.result;
+                if (!cursor) {
+                    done(items);
+                    return;
+                }
+                const record = cursor.value;
+                if (record && typeof record.key === "string" && record.key) {
+                    items.push({
+                        key: record.key,
+                        revision: typeof record.revision === "string" ? record.revision : null,
+                        revisionTime: record.revisionTime ?? null,
+                        size: entrySize(record),
+                        lastUsed: Number.isFinite(record.lastUsed) ? record.lastUsed : 0,
+                    });
+                }
+                cursor.continue();
+            };
+        }));
+    }
+
     // 容量上限を変える。0 は「保存しない」意味。
     // 上限を変えると世代が進むので、取得中にあった古いダウンロードは捨てられる。
     function setLimitBytes(bytes) {
@@ -336,7 +376,10 @@
                     };
                 };
             }))
-            .then(() => stats());
+            .then(() => {
+                notifyChanged();
+                return stats();
+            });
     }
 
     // 保存済みの EPUB を全部消す。世代を進めて、取得中にあった書き戻しは捨てる。
@@ -358,7 +401,10 @@
                     done(null);
                 };
             }))
-            .then(() => stats());
+            .then(() => {
+                notifyChanged();
+                return stats();
+            });
     }
 
     // 最後に使った時刻を更新する。読み出し自体を失敗させないため、失敗は捨てる。
@@ -523,7 +569,11 @@
                         evictToFit(entries, blobs, current.limitBytes, id, projected, write);
                     };
                 };
-            }));
+            }))
+            .then((result) => {
+                if (result && result.stored) notifyChanged();
+                return result;
+            });
     }
 
     // 作品単位で一つの版だけを保存する。古い読書タブから新しい版を削除させない。
@@ -541,13 +591,17 @@
                     done(null);
                 };
             }))
-            .then(() => undefined);
+            .then(() => {
+                notifyChanged();
+                return undefined;
+            });
     }
 
     const api = Object.freeze({
         DEFAULT_LIMIT_BYTES,
         settings,
         stats,
+        list,
         setLimitBytes,
         clear,
         read,

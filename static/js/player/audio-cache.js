@@ -11,6 +11,19 @@ const AUDIO_PREFETCH_MAX_TRACK_BYTES = 64 * 1024 * 1024;
 
 let audioCacheDbPromise = null;
 
+function notifyAudioCacheChanged() {
+    try {
+        const target = typeof globalThis !== "undefined" ? globalThis : null;
+        if (!target || typeof target.dispatchEvent !== "function") return;
+        const event = typeof CustomEvent === "function"
+            ? new CustomEvent("dantalian:audio-cache-changed")
+            : new Event("dantalian:audio-cache-changed");
+        target.dispatchEvent(event);
+    } catch {
+        // 通知失敗でキャッシュ操作を止めない。
+    }
+}
+
 function isAudioCacheBlob(value) {
     return value && typeof value.size === "number" && value.size > 0;
 }
@@ -93,6 +106,7 @@ async function writeAudioCacheRecord(record) {
         title: record.title || "",
     };
     writeAudioCacheManifest(manifest);
+    notifyAudioCacheChanged();
 }
 
 async function deleteAudioCacheRecord(fileHash) {
@@ -108,6 +122,7 @@ async function deleteAudioCacheRecord(fileHash) {
     const manifest = readAudioCacheManifest();
     delete manifest[fileHash];
     writeAudioCacheManifest(manifest);
+    notifyAudioCacheChanged();
 }
 
 function audioCacheUsesCompressedVariant(track) {
@@ -340,6 +355,66 @@ async function getAudioCacheStatus(tracks) {
             return map;
         }, {}),
     };
+}
+
+// キャッシュ済み音声のメタ情報を一覧で返す。オフライン時の再生可否表示用。
+async function getAudioCacheSnapshot() {
+    const snapshot = {};
+    if (typeof indexedDB === "undefined") return snapshot;
+    try {
+        const db = await openAudioCacheDb();
+        await new Promise((resolve) => {
+            let settled = false;
+            const finish = () => {
+                if (settled) return;
+                settled = true;
+                resolve();
+            };
+            let transaction;
+            try {
+                transaction = db.transaction(AUDIO_CACHE_STORE, "readonly");
+            } catch {
+                finish();
+                return;
+            }
+            const request = transaction.objectStore(AUDIO_CACHE_STORE).openCursor();
+            request.onsuccess = () => {
+                const cursor = request.result;
+                if (!cursor) return;
+                const record = cursor.value || {};
+                const fileHash = String(record.fileHash || cursor.key || "");
+                const size = Number(record.size) || (record.blob && Number(record.blob.size)) || 0;
+                if (fileHash && isAudioCacheBlob(record.blob) && size > 0) {
+                    snapshot[fileHash] = {
+                        format: String(record.format || "original"),
+                        size,
+                    };
+                }
+                cursor.continue();
+            };
+            request.onerror = finish;
+            transaction.oncomplete = finish;
+            transaction.onerror = finish;
+            transaction.onabort = finish;
+        });
+    } catch {
+        return {};
+    }
+    return snapshot;
+}
+
+// スナップショット上で、このブラウザの現在の省データ設定に合うキャッシュがあるか。
+function audioCacheHasTrack(snapshot, track) {
+    const fileHash = String(track?.file_hash || "");
+    if (!fileHash || !snapshot || typeof snapshot !== "object") return false;
+    const entry = snapshot[fileHash];
+    if (!entry) return false;
+    const size = Number(entry.size);
+    if (!Number.isFinite(size) || size <= 0) return false;
+    return audioCacheRecordIsUsable(track, {
+        format: entry.format || "original",
+        blob: { size },
+    });
 }
 
 async function deleteAudioCacheAlbum(cd) {

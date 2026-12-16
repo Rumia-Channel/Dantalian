@@ -322,7 +322,7 @@ test("ended advance consumes a prefetched source synchronously without pause, aw
 
   assert.equal(engine.index, 1, "advance happens in the ended event's synchronous turn");
   assert.equal(audio.src, "blob:prefetched-next");
-  assert.deepEqual(page.ops, ["end", "src:blob:prefetched-next", "play"], "critical path swaps src then calls play without pause/load");
+  assert.deepEqual(page.ops, ["end", "src:blob:prefetched-next", "load", "play"], "critical path swaps src, re-arms the media element with load(), then calls play without pause or timer");
   assert.equal(apiCalls, 0, "no playability API await in the critical path");
   assert.equal(idbCalls, 0, "no IndexedDB await in the critical path");
   assert.equal(page.timers.length, timerCount, "no deadline timer is needed for the synchronous switch");
@@ -359,6 +359,35 @@ test("hidden ended advance uses the synchronous fallback when nothing was prefet
   assert.equal(apiCalls, 0, "hidden critical path must not wait for the API");
   assert.ok(!page.ops.includes("pause"));
   assert.ok(eventNames(page.diagnostics).includes("fallback_sync"));
+});
+
+test("hidden manual next/prev/playQueueIndex switch synchronously and reload the media element", async () => {
+  const page = createRuntimePage({
+    audioSourceCandidates: (track) => [`/sync/${track.file_hash}`],
+  });
+  const { engine, audio } = page;
+  engine.loadQueue(makeTracks(3));
+  engine.play();
+  await flush();
+  page.setHidden(true);
+
+  page.ops.length = 0;
+  assert.equal(engine.next(), true);
+  assert.equal(engine.index, 1);
+  assert.equal(audio.src, "/sync/track-2.wav");
+  assert.deepEqual(page.ops, ["src:/sync/track-2.wav", "load", "play"]);
+
+  page.ops.length = 0;
+  assert.equal(engine.prev(), true);
+  assert.equal(engine.index, 0);
+  assert.equal(audio.src, "/sync/track-1.wav");
+  assert.deepEqual(page.ops, ["src:/sync/track-1.wav", "load", "play"]);
+
+  page.ops.length = 0;
+  assert.equal(engine.playQueueIndex(2), true);
+  assert.equal(engine.index, 2);
+  assert.equal(audio.src, "/sync/track-3.wav");
+  assert.deepEqual(page.ops, ["src:/sync/track-3.wav", "load", "play"]);
 });
 
 test("five tracks advance autonomously in order and the final track ends the queue", async () => {

@@ -4,6 +4,9 @@
 // 取得が遅くても失敗しても、ローカル書籍はそのまま表示し、異常は状態行で知らせる。
 const NAROU_CATALOGUE_MIN_INTERVAL_MS = 60 * 1000;
 let narouCatalogueLoadedAt = 0;
+let narouCatalogueNeedsRecovery = false;
+let narouCatalogueRefreshing = false;
+let narouCatalogueRefreshQueued = false;
 
 // オフライン表示のキャッシュ日時 (ローカル時刻の文字列)。
 function formatNarouSavedAt(savedAt) {
@@ -12,6 +15,25 @@ function formatNarouSavedAt(savedAt) {
 }
 
 async function refreshNarouCatalogue() {
+    if (narouCatalogueRefreshing) {
+        // 取得中にオンライン復帰などで再要求された場合は、現在の結果を
+        // 待たずに終了後に必ず一度取り直す。
+        narouCatalogueRefreshQueued = true;
+        return;
+    }
+    narouCatalogueRefreshing = true;
+    try {
+        await refreshNarouCatalogueOnce();
+    } finally {
+        narouCatalogueRefreshing = false;
+        if (narouCatalogueRefreshQueued) {
+            narouCatalogueRefreshQueued = false;
+            void refreshNarouCatalogue();
+        }
+    }
+}
+
+async function refreshNarouCatalogueOnce() {
     const status = document.getElementById("narou-catalogue-status");
     const client = window.narouClient;
     if (!client) return;
@@ -19,6 +41,7 @@ async function refreshNarouCatalogue() {
     try {
         const result = await client.loadCatalogueOnce();
         narouCatalogueLoadedAt = Date.now();
+        narouCatalogueNeedsRecovery = result.state === "offline";
         if (result.state === "offline") {
             setNarouCatalogueStatus(status,
                 `オフラインのためキャッシュした Web 小説一覧を表示しています（${formatNarouSavedAt(result.savedAt)}）。`);
@@ -34,6 +57,7 @@ async function refreshNarouCatalogue() {
         // 届いたぶんだけ一覧を描き直す（ローカル書籍の読み込みを妨げない）。
         document.dispatchEvent(new CustomEvent("dantalian:narou-catalogue", { detail: result }));
     } catch (error) {
+        narouCatalogueNeedsRecovery = true;
         client.items = [];
         client.state = "error";
         document.dispatchEvent(new CustomEvent("dantalian:narou-catalogue"));
@@ -66,7 +90,14 @@ if (!window.DANTALIAN_SPA) {
     document.addEventListener("visibilitychange", () => {
         // タブ back 回来た直後は取り直さない（5 分ごとの更新に任せる）。
         if (document.visibilityState !== "visible") return;
-        if (Date.now() - narouCatalogueLoadedAt < NAROU_CATALOGUE_MIN_INTERVAL_MS) return;
+        if (!narouCatalogueNeedsRecovery
+            && Date.now() - narouCatalogueLoadedAt < NAROU_CATALOGUE_MIN_INTERVAL_MS) return;
+        void refreshNarouCatalogue();
+    });
+
+    // オフラインから復帰したら次の定期更新を待たずに取り直す。
+    window.addEventListener("online", () => {
+        narouCatalogueLoadedAt = Date.now();
         void refreshNarouCatalogue();
     });
 }

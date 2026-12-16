@@ -7,6 +7,8 @@ var allStorageLocations = [];
 var allLabels = [];
 let previewAudio = null;
 let previewAudioButton = null;
+let previewObjectUrl = null;
+let previewRequestId = 0;
 const dataLoadErrors = {};
 
 // CD/オーディオブックを一覧・音楽ページ・プレイヤーで同じアーティスト名に揃える。
@@ -533,6 +535,11 @@ function stopPreviewAudio() {
     const button = previewAudioButton;
     previewAudio = null;
     previewAudioButton = null;
+    previewRequestId += 1;
+    if (previewObjectUrl) {
+        try { URL.revokeObjectURL(previewObjectUrl); } catch {}
+        previewObjectUrl = null;
+    }
     if (player) {
         player.pause();
         player.removeAttribute("src");
@@ -542,20 +549,19 @@ function stopPreviewAudio() {
     setPreviewButtonState(button, false);
 }
 
-function playPreviewAudio(url, title, button = null) {
-    if (previewAudio && previewAudio.dataset.previewUrl === url) {
-        if (previewAudio.paused) {
-            const playPromise = previewAudio.play();
-            if (playPromise && typeof playPromise.catch === "function") {
-                playPromise.catch(() => {});
-            }
-        } else {
-            previewAudio.pause();
-        }
-        return;
+function previewAudioHashFromUrl(url) {
+    try {
+        const parsed = new URL(url, location.href);
+        if (parsed.origin !== location.origin || !parsed.pathname.startsWith("/audio/")) return "";
+        const encoded = parsed.pathname.slice("/audio/".length);
+        if (!encoded || encoded.includes("/")) return "";
+        return decodeURIComponent(encoded);
+    } catch {
+        return "";
     }
+}
 
-    stopPreviewAudio();
+function startPreviewAudioElement(sourceUrl, title, button, options = {}) {
     const persistentPlayer = document.getElementById("dantalian-audio-player");
     if (persistentPlayer) {
         persistentPlayer.pause();
@@ -567,8 +573,10 @@ function playPreviewAudio(url, title, button = null) {
     player.hidden = true;
     player.setAttribute("aria-hidden", "true");
     player.setAttribute("data-title", title || "");
-    player.dataset.previewUrl = url;
-    player.src = url;
+    player.dataset.previewUrl = options.previewUrl || sourceUrl;
+    if (options.previewKey) player.dataset.previewKey = options.previewKey;
+    if (options.cached) previewObjectUrl = sourceUrl;
+    player.src = sourceUrl;
     player.addEventListener("play", () => {
         if (previewAudio === player) setPreviewButtonState(button, true);
     });
@@ -591,6 +599,57 @@ function playPreviewAudio(url, title, button = null) {
             if (previewAudio === player) stopPreviewAudio();
         });
     }
+}
+
+function playPreviewAudio(url, title, button = null, track = null) {
+    const offlineApi = window.OfflineAvailability;
+    if (offlineApi && typeof offlineApi.isOffline === "function" && offlineApi.isOffline()) {
+        const hash = previewAudioHashFromUrl(url);
+        if (!hash) return;
+        const previewKey = `cached:${hash}`;
+        if (previewAudio && previewAudio.dataset.previewKey === previewKey) {
+            if (previewAudio.paused) {
+                const playPromise = previewAudio.play();
+                if (playPromise && typeof playPromise.catch === "function") playPromise.catch(() => {});
+            } else {
+                previewAudio.pause();
+            }
+            return;
+        }
+        const requestId = previewRequestId + 1;
+        stopPreviewAudio();
+        const cacheTrack = track && typeof track === "object"
+            ? { ...track, file_hash: hash }
+            : { file_hash: hash };
+        const lookup = typeof getCachedAudioSource === "function"
+            ? getCachedAudioSource(cacheTrack).catch(() => null)
+            : Promise.resolve(null);
+        void Promise.resolve(lookup).then((source) => {
+            if (requestId !== previewRequestId) {
+                if (source && source.url && typeof releaseCachedAudioSource === "function") {
+                    releaseCachedAudioSource(source.url);
+                }
+                return;
+            }
+            if (!source || !source.url) return;
+            startPreviewAudioElement(source.url, title, button, { previewKey, cached: true });
+        });
+        return;
+    }
+    if (previewAudio && previewAudio.dataset.previewUrl === url) {
+        if (previewAudio.paused) {
+            const playPromise = previewAudio.play();
+            if (playPromise && typeof playPromise.catch === "function") {
+                playPromise.catch(() => {});
+            }
+        } else {
+            previewAudio.pause();
+        }
+        return;
+    }
+
+    stopPreviewAudio();
+    startPreviewAudioElement(url, title, button, { previewUrl: url, previewKey: url, cached: false });
 }
 
 function playAudio(url, title) {

@@ -961,3 +961,28 @@ input[type="number"]::-webkit-outer-spin-button {
     scrollbar-width: thin;
     scrollbar-color: var(--color-border-light) var(--color-bg-body);
 }
+
+/* ============================================================
+   オフライン時のキャッシュ未保存表示
+   キャッシュされていない本・曲を視覚的に区別し、操作を無効化する。
+   ============================================================ */
+.is-offline-unavailable {
+    opacity: 0.42;
+    filter: grayscale(1);
+}
+
+html[data-offline="true"] .is-offline-unavailable,
+.is-offline-unavailable[aria-disabled="true"] {
+    cursor: not-allowed;
+}
+
+.is-offline-unavailable a[aria-disabled="true"],
+.is-offline-unavailable .book-card-read[aria-disabled="true"] {
+    pointer-events: none;
+    cursor: not-allowed;
+}
+
+.is-offline-unavailable button:disabled {
+    cursor: not-allowed;
+}
+

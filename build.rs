@@ -34,6 +34,7 @@ fn main() {
         "static/js/upload-target.js",
         "static/js/upload.js",
         "static/js/audio-preprocessor.js",
+        "static/js/offline-availability.js",
         "static/js/register/tabs.js",
         "static/js/register/isbn.js",
         "static/js/register/isdn.js",

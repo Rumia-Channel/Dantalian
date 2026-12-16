@@ -39,6 +39,7 @@ test("Books API returns summary pages without N+1 detail fields", async () => {
     assert.ok(Array.isArray(first.body.items));
     assert.equal(first.body.items.length, 1);
     assert.deepEqual(first.body.items[0].authors, []);
+    assert.ok(Array.isArray(first.body.items[0].files), "summary items carry files for offline cache checks");
     assert.equal(typeof first.body.items[0].copies_count, "number");
     assert.equal(typeof first.body.items[0].lent_count, "number");
     assert.ok(first.body.next_cursor);
