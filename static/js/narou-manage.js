@@ -62,6 +62,22 @@
                         result.textContent = "narou.rs の接続先が未設定です。URL を保存してください。";
                         return;
                     }
+                    if (catalogue.state === "offline") {
+                        const savedAt = Number(catalogue.savedAt) > 0
+                            ? new Date(catalogue.savedAt).toLocaleString()
+                            : null;
+                        result.textContent = `narou.rs から最新情報を取得できませんでした。オフライン用キャッシュ${savedAt ? `（${savedAt} 取得）` : ""}を表示しています。`;
+                        const source = client.openUrl(catalogue.connection);
+                        if (source) {
+                            const anchor = document.createElement("a");
+                            anchor.href = source;
+                            anchor.target = "_blank";
+                            anchor.rel = "noopener noreferrer";
+                            anchor.textContent = "narou.rs でログイン";
+                            result.append(" ", anchor);
+                        }
+                        return;
+                    }
                     const tags = catalogue.tags.join("、") || "なし";
                     if (!catalogue.items.length) {
                         result.textContent = `接続できました（対象タグ: ${tags}）。該当する Web 小説はありません。`;

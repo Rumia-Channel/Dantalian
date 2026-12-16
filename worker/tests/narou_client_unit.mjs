@@ -14,14 +14,17 @@ test("narou-client.js is a classic script", () => {
 // Loads the client with a stubbed fetch. `handler` receives (url, init) and
 // returns { status, body } or throws. Records every requested URL. `storage`
 // is an optional localStorage stub for the offline snapshots.
-function loadClient(handler, storage) {
+function loadClient(handler, storage, options = {}) {
   const requests = [];
+  const AbortControllerImpl = options.AbortController
+    ?? (typeof globalThis.AbortController === "function" ? globalThis.AbortController : undefined);
   const sandbox = {
     console,
     URL,
     URLSearchParams,
-    setTimeout,
-    clearTimeout,
+    setTimeout: options.setTimeout ?? setTimeout,
+    clearTimeout: options.clearTimeout ?? clearTimeout,
+    ...(AbortControllerImpl ? { AbortController: AbortControllerImpl } : {}),
     fetch: async (url, init) => {
       requests.push({ url: String(url), init });
       const result = await handler(String(url), init);
@@ -34,6 +37,7 @@ function loadClient(handler, storage) {
     window: {},
   };
   if (storage) sandbox.localStorage = storage;
+  if (options.navigator) sandbox.navigator = options.navigator;
   sandbox.window = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(source, sandbox, { filename: "narou-client.js" });
@@ -333,4 +337,101 @@ test("localStorage failures never break the online paths or the error paths", as
   const offlineBroken = loadClient(networkErrorHandler(), failingStorage());
   await assert.rejects(() => offlineBroken.client.loadCatalogue(), TypeError);
   await assert.rejects(() => offlineBroken.client.loadNovel(1), TypeError);
+});
+
+test("malformed responses never serve the offline snapshot", async () => {
+  const storage = memoryStorage();
+  const seeded = loadClient(connectionHandler(() => novelsResponse([novelRow(1, ["sf"])], 1)), storage);
+  await seeded.client.loadCatalogue();
+  const malformed = loadClient(connectionHandler(() => ({ status: 200, body: { data: null } })), storage);
+  await assert.rejects(() => malformed.client.loadCatalogue(), /応答が不正/);
+  const failed = loadClient(connectionHandler((url) => (
+    url.includes("/favorite-tags")
+      ? { status: 200, body: { success: false, message: "favorite tags unavailable" } }
+      : novelsResponse([novelRow(1, ["sf"])], 1)
+  ), { ...CONNECTION, use_favorites: true }), storage);
+  await assert.rejects(() => failed.client.loadCatalogue(), /favorite tags unavailable/);
+});
+
+test("a reachable narou.rs cross-origin failure is not misreported as offline", async () => {
+  const storage = memoryStorage();
+  const seeded = loadClient(connectionHandler(() => novelsResponse([novelRow(1, ["sf"])], 1)), storage);
+  await seeded.client.loadCatalogue();
+  const requests = [];
+  const { client } = loadClient((url, init) => {
+    requests.push({ url, init });
+    if (url === "/api/narou/connection") return { status: 200, body: CONNECTION };
+    if (init && init.mode === "no-cors") return { status: 200, body: {} };
+    throw new TypeError("Load failed");
+  }, storage);
+  await assert.rejects(
+    () => client.loadCatalogue(),
+    (error) => {
+      assert.equal(error.network, true);
+      assert.equal(error.authRequired, true);
+      assert.match(error.message, /ログイン状態または CORS 設定/);
+      assert.equal(error.connection, CONNECTION);
+      return true;
+    },
+  );
+  assert.ok(requests.some(({ init }) => init && init.mode === "no-cors"), "reachability is checked with no-cors");
+  assert.equal(client.state, "idle", "offline snapshot is not applied");
+});
+
+test("a cross-origin network failure still uses the offline snapshot while offline", async () => {
+  const storage = memoryStorage();
+  const seeded = loadClient(connectionHandler(() => novelsResponse([novelRow(1, ["sf"])], 1)), storage);
+  await seeded.client.loadCatalogue();
+  const offline = loadClient((url) => {
+    if (url === "/api/narou/connection") return { status: 200, body: CONNECTION };
+    throw new TypeError("Load failed");
+  }, storage, { navigator: { onLine: false } });
+  const result = await offline.client.loadCatalogue();
+  assert.equal(result.state, "offline");
+  assert.equal(result.items.length, 1);
+});
+
+test("a suspended narou.rs request times out instead of blocking catalogue refresh forever", async () => {
+  const storage = memoryStorage();
+  const seeded = loadClient(connectionHandler(() => novelsResponse([novelRow(1, ["sf"])], 1)), storage);
+  await seeded.client.loadCatalogue();
+  const timers = [];
+  let aborted = false;
+  const { client, requests } = loadClient((url, init) => {
+    if (url === "/api/narou/connection") return { status: 200, body: CONNECTION };
+    return new Promise((resolve, reject) => {
+      const fail = () => {
+        aborted = true;
+        reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+      };
+      if (init?.signal?.aborted) fail();
+      else init?.signal?.addEventListener("abort", fail);
+    });
+  }, storage, {
+    navigator: { onLine: false },
+    setTimeout: (fn, ms) => {
+      const handle = { fn, ms, cleared: false };
+      timers.push(handle);
+      return handle;
+    },
+    clearTimeout: (handle) => {
+      if (handle && typeof handle === "object") handle.cleared = true;
+    },
+  });
+  const pending = client.loadCatalogueOnce();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const active = timers.find((timer) => !timer.cleared);
+  assert.ok(active, "the cross-origin request has a timeout");
+  active.fn();
+  const result = await pending;
+  assert.equal(aborted, true);
+  assert.equal(result.state, "offline");
+  const before = requests.length;
+  const next = client.loadCatalogueOnce();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const nextTimer = timers.find((timer) => !timer.cleared);
+  assert.ok(requests.length > before, "the next refresh starts a fresh request");
+  assert.ok(nextTimer, "the fresh request has its own timeout");
+  nextTimer.fn();
+  assert.equal((await next).state, "offline");
 });
