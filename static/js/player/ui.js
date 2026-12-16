@@ -182,6 +182,13 @@ function createPlayerUI(rootEl, options = {}) {
     const engine = runtime ? runtime.engine : null;
     if (!engine) throw new Error("Player audio runtime is not available");
     const runtimeProgress = runtime.progressManager || runtime.audiobookProgress || runtime.progress || null;
+    const offlineApi = () => (typeof window !== "undefined" ? window.OfflineAvailability : null);
+    const offlineTrackUnavailable = (track) => {
+        const api = offlineApi();
+        return Boolean(api && track && track.file_hash
+            && typeof api.isTrackAvailableOffline === "function"
+            && !api.isTrackAvailableOffline(track));
+    };
     let disposed = false;
     const uiListeners = [];
     const engineListeners = [];
@@ -490,19 +497,20 @@ function createPlayerUI(rootEl, options = {}) {
             const disc = t.disc_number || 1;
             if (multiDisc && disc !== lastDisc) { html += `<li class="player-tracklist-disc">DISC ${disc}</li>`; lastDisc = disc; }
             const playable = !!t.file_hash;
+            const unavailableOffline = Boolean(playable && offlineTrackUnavailable(t));
             const num = String(t.track_number).padStart(2, "0");
             const playlistAction = playlistMode
                 ? `<button class="player-track-playlist-remove" data-act="remove-playlist-track" data-track-id="${t.id}" data-track-title="${escapeAttr(t.title)}" aria-label="${escapeAttr(t.title)}をプレイリストから削除" title="プレイリストから削除"><span class="material-icons">playlist_remove</span></button>`
                 : `<button class="player-track-playlist-add" data-act="add-track-playlist" data-track-id="${t.id}" aria-label="${escapeAttr(t.title)}をプレイリストに追加" title="プレイリストに追加"><span class="material-icons">playlist_add_check</span></button>`;
             html += `
-            <li class="player-track${playable ? "" : " player-track--disabled"}${t.id === viewTrackId ? " player-track--current" : ""}" data-track-id="${t.id}">
+            <li class="player-track${playable && !unavailableOffline ? "" : " player-track--disabled"}${unavailableOffline ? " is-offline-unavailable" : ""}${t.id === viewTrackId ? " player-track--current" : ""}" data-track-id="${t.id}"${unavailableOffline ? ' title="オフラインのため再生できません（キャッシュ未保存）"' : ""}>
                 <span class="player-track-num">
                     <span class="player-track-num-text">${num}</span>
                     <span class="player-eq" aria-hidden="true"><i></i><i></i><i></i></span>
                 </span>
                 <span class="player-track-title-cell">${escapeHtml(t.title)}</span>
                 <span class="player-track-dur">${t.duration ? escapeHtml(t.duration) : (playable ? "" : "—")}</span>
-                ${playable ? `<button class="player-track-add" data-act="add-track" data-track-id="${t.id}" aria-label="${escapeAttr(t.title)}をキューに追加" title="キューに追加"><span class="material-icons">playlist_add</span></button>` : ""}
+                ${playable && !unavailableOffline ? `<button class="player-track-add" data-act="add-track" data-track-id="${t.id}" aria-label="${escapeAttr(t.title)}をキューに追加" title="キューに追加"><span class="material-icons">playlist_add</span></button>` : ""}
                 ${playlistMode || playable ? playlistAction : ""}
             </li>`;
         }
@@ -534,8 +542,9 @@ function createPlayerUI(rootEl, options = {}) {
                 previousAlbumId = albumId;
             }
             const active = queueIndex === engine.index;
+            const unavailableOffline = Boolean(track && track.file_hash && offlineTrackUnavailable(track));
             html += `
-            <li class="player-queue-track${active ? " is-current" : ""}" data-queue-index="${queueIndex}">
+            <li class="player-queue-track${active ? " is-current" : ""}${unavailableOffline ? " is-offline-unavailable" : ""}" data-queue-index="${queueIndex}"${unavailableOffline ? ' title="オフラインのため再生できません（キャッシュ未保存）"' : ""}>
                 <span class="player-queue-track-index">${active ? '<span class="material-icons">equalizer</span>' : String(displayIndex + 1).padStart(2, "0")}</span>
                 <span class="player-queue-track-copy">
                     <strong>${escapeHtml(track.title)}</strong>
@@ -638,22 +647,33 @@ function createPlayerUI(rootEl, options = {}) {
     // ---------- 再生開始 (ビューのアルバムから) ----------
     function startAlbumFromTrack(cd, trackId, options = {}) {
         if (!cd) return;
+        const availableTracks = playableTracks(cd).filter((track) => !offlineTrackUnavailable(track));
+        if (availableTracks.length === 0) return;
         const saved = isResumableAudiobook(cd) ? getAudiobookProgress(cd) : null;
         const preferSaved = !!options.preferSaved && !!saved;
-        const t = preferSaved ? saved.track : (trackById(cd, trackId) || firstPlayable(cd));
+        const preferred = preferSaved ? saved.track : null;
+        let t = preferred && !offlineTrackUnavailable(preferred) ? preferred : null;
+        if (!t && trackId != null) {
+            const selected = trackById(cd, trackId);
+            if (selected && !offlineTrackUnavailable(selected)) t = selected;
+        }
+        if (!t) t = availableTracks[0];
         if (!t) return;
-        const resumePosition = Number.isFinite(options.resumePosition)
+        const trackMatchesRequested = trackId == null || t.id === trackId;
+        const usingSaved = Boolean(preferSaved && preferred && preferred === t);
+        const hasExplicitResume = Number.isFinite(options.resumePosition) && trackMatchesRequested;
+        const resumePosition = hasExplicitResume
             ? Math.max(0, options.resumePosition)
-            : (preferSaved ? saved.position : 0);
+            : (usingSaved ? saved.position : 0);
         saveAudiobookProgress(true);
         currentCd = cd;
         viewCd = cd;
         viewTrackId = t.id;
         viewMode = "live";
-        const shouldResume = isResumableAudiobook(cd) && resumePosition > 0;
+        const shouldResume = isResumableAudiobook(cd) && resumePosition > 0 && (hasExplicitResume || usingSaved);
         if (shouldResume) scheduleAudiobookResume(cd.id, t.id, resumePosition);
         else clearAudiobookResume();
-        const entries = playableTracks(cd).map((track) => ({ track, album: cd }));
+        const entries = availableTracks.map((track) => ({ track, album: cd }));
         const startIndex = entries.findIndex((entry) => entry.track.id === t.id);
         engine.loadQueue(entries, startIndex >= 0 ? startIndex : 0);
         engine.play();
@@ -669,7 +689,9 @@ function createPlayerUI(rootEl, options = {}) {
 
     function appendAlbumToQueue(cd) {
         if (!cd) return;
-        const entries = playableTracks(cd).map((track) => ({ track, album: cd }));
+        const entries = playableTracks(cd)
+            .filter((track) => !offlineTrackUnavailable(track))
+            .map((track) => ({ track, album: cd }));
         if (entries.length === 0) return;
         if (engine.queue.length === 0) {
             currentCd = cd;
@@ -686,7 +708,7 @@ function createPlayerUI(rootEl, options = {}) {
 
     function appendTrackToQueue(cd, trackId) {
         const track = trackById(cd, trackId);
-        if (!cd || !track || !track.file_hash) return;
+        if (!cd || !track || !track.file_hash || offlineTrackUnavailable(track)) return;
         if (engine.queue.length === 0) {
             currentCd = cd;
             viewCd = cd;
@@ -758,7 +780,8 @@ function createPlayerUI(rootEl, options = {}) {
     }
 
     function startExternalQueue(entries, startIndex = 0) {
-        const playable = (entries || []).filter((entry) => entry && entry.track && entry.track.file_hash && entry.album);
+        const playable = (entries || []).filter((entry) => entry && entry.track && entry.track.file_hash
+            && entry.album && !offlineTrackUnavailable(entry.track));
         if (playable.length === 0) return false;
         let index = Math.min(Math.max(Number(startIndex) || 0, 0), playable.length - 1);
         const resume = getAudiobookProgress(playable[0].album);
@@ -784,7 +807,8 @@ function createPlayerUI(rootEl, options = {}) {
     }
 
     function browseExternalQueue(entries, startIndex = 0) {
-        const playable = (entries || []).filter((entry) => entry && entry.track && entry.track.file_hash && entry.album);
+        const playable = (entries || []).filter((entry) => entry && entry.track && entry.track.file_hash
+            && entry.album && !offlineTrackUnavailable(entry.track));
         if (playable.length === 0) return false;
         let index = Math.min(Math.max(Number(startIndex) || 0, 0), playable.length - 1);
         const resume = getAudiobookProgress(playable[0].album);
@@ -803,7 +827,7 @@ function createPlayerUI(rootEl, options = {}) {
 
     function viewStepTrack(delta) {
         if (!viewCd) return;
-        const list = playableTracks(viewCd);
+        const list = playableTracks(viewCd).filter((track) => !offlineTrackUnavailable(track));
         if (list.length === 0) return;
         let i = list.findIndex((t) => t.id === viewTrackId);
         i = (i < 0 ? 0 : (i + delta + list.length) % list.length);
@@ -815,7 +839,9 @@ function createPlayerUI(rootEl, options = {}) {
         if (!cd) return;
         viewCd = cd;
         const resume = getAudiobookProgress(cd);
-        viewTrackId = (resume ? resume.track : firstPlayable(cd))?.id || null;
+        const firstAvailable = playableTracks(cd).find((track) => !offlineTrackUnavailable(track)) || firstPlayable(cd);
+        const preferred = resume && !offlineTrackUnavailable(resume.track) ? resume.track : firstAvailable;
+        viewTrackId = preferred?.id || null;
         viewMode = computeViewMode();
         renderView();
         renderQueue();
@@ -984,6 +1010,15 @@ function createPlayerUI(rootEl, options = {}) {
     subscribeEngine("queueerror", (detail) => showQueueErrorStatus(detail));
     subscribeEngine("outputmodechange", () => updateVolumeOutputMode());
 
+    if (typeof window !== "undefined") {
+        const rerenderOfflineState = () => {
+            if (viewCd) renderTracklist();
+            renderQueue();
+        };
+        addUiListener(window, "dantalian:offline-change", rerenderOfflineState);
+        addUiListener(window, "dantalian:offline-availability", rerenderOfflineState);
+    }
+
     addUiListener(el.tracklist, "click", (e) => {
         if (e.target.closest("[data-act]")) return;
         const li = e.target.closest(".player-track");
@@ -1000,6 +1035,7 @@ function createPlayerUI(rootEl, options = {}) {
         if (e.target.closest("[data-act]")) return;
         const item = e.target.closest(".player-queue-track");
         if (!item) return;
+        if (item.classList.contains("is-offline-unavailable")) return;
         const queueIndex = parseInt(item.dataset.queueIndex, 10);
         const entry = engine.queue[queueIndex];
         saveAudiobookProgress(true);
@@ -1248,7 +1284,7 @@ function createPlayerUI(rootEl, options = {}) {
         openCd(cd, autoplay) {
             if (!cd) return false;
             if (autoplay) {
-                if (!firstPlayable(cd)) return false;
+                if (!firstPlayable(cd) || !playableTracks(cd).some((track) => !offlineTrackUnavailable(track))) return false;
                 startAlbumFromTrack(cd, null, { preferSaved: isResumableAudiobook(cd) });
             } else {
                 browseAlbum(cd);

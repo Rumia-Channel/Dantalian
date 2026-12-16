@@ -134,6 +134,10 @@ export async function mount(root, context) {
         return { dispose() {} };
     }
 
+    if (window.OfflineAvailability && typeof window.OfflineAvailability.refresh === "function") {
+        void window.OfflineAvailability.refresh();
+    }
+
     renderTemplate(root, booksOnly);
     renderCatalogueControls(controlsSlot, booksOnly, scope, services.settings);
 

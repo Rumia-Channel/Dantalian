@@ -1,4 +1,65 @@
 let detailRevision = 0;
+let activeDetailRefresh = null;
+
+function detailOfflineApi() {
+    return window.OfflineAvailability || null;
+}
+
+function detailTrackUnavailable(track) {
+    const api = detailOfflineApi();
+    return Boolean(api && track && track.file_hash && typeof api.isTrackAvailableOffline === "function"
+        && !api.isTrackAvailableOffline(track));
+}
+
+function detailAlbumUnavailable(cd) {
+    const api = detailOfflineApi();
+    return Boolean(api && cd && typeof api.isAlbumAvailableOffline === "function"
+        && !api.isAlbumAvailableOffline(cd));
+}
+
+function detailItemUnavailable(item) {
+    const api = detailOfflineApi();
+    return Boolean(api && item && typeof api.isItemAvailableOffline === "function"
+        && !api.isItemAvailableOffline(item));
+}
+
+function detailTrackActionsHtml(track, unavailable) {
+    if (unavailable) {
+        return `<span class="detail-track-actions">
+                                    <button class="btn btn-xs btn-ghost detail-track-play" disabled aria-label="再生" title="オフラインのため再生できません（キャッシュ未保存）">
+                                        <span class="material-icons" aria-hidden="true">play_arrow</span>
+                                    </button>
+                                    <a class="btn btn-xs btn-ghost detail-track-download" href="#" aria-disabled="true" tabindex="-1" onclick="event.stopPropagation();event.preventDefault();return false;" aria-label="ダウンロード" title="オフラインのためダウンロードできません">
+                                        <span class="material-icons" aria-hidden="true">download</span>
+                                    </a>
+                                </span>`;
+    }
+    return `<span class="detail-track-actions">
+                                    <button class="btn btn-xs btn-ghost detail-track-play" onclick="event.stopPropagation();playPreviewAudio('/audio/${encodeURIComponent(track.file_hash)}',${jsStringAttr(track.title)},this,${escapeAttr(JSON.stringify({ file_hash: track.file_hash, file_name: track.file_name || "" }))})" aria-label="再生" title="再生">
+                                        <span class="material-icons" aria-hidden="true">play_arrow</span>
+                                    </button>
+                                    <a class="btn btn-xs btn-ghost detail-track-download" href="/audio/${encodeURIComponent(track.file_hash)}" download="${escapeAttr(track.file_name || track.title || "audio")}" onclick="event.stopPropagation()" aria-label="ダウンロード" title="ダウンロード">
+                                        <span class="material-icons" aria-hidden="true">download</span>
+                                    </a>
+                                </span>`;
+}
+
+function detailOfflineItemClass(item) {
+    return detailItemUnavailable(item) ? " is-offline-unavailable" : "";
+}
+
+function refreshActiveDetail() {
+    const overlayEl = getDetailOverlay();
+    if (!overlayEl || overlayEl.classList.contains("hidden")) return;
+    if (typeof activeDetailRefresh === "function") activeDetailRefresh();
+}
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function"
+    && !window.__dantalianDetailOfflineListeners) {
+    window.__dantalianDetailOfflineListeners = true;
+    window.addEventListener("dantalian:offline-change", refreshActiveDetail);
+    window.addEventListener("dantalian:offline-availability", refreshActiveDetail);
+}
 
 function getDetailOverlay() {
     return document.getElementById("detail-overlay");
@@ -47,7 +108,7 @@ function showGrandSeriesModal(gsId) {
             <div class="gs-modal-section-title">${escapeHtml(series ? series.name : "")}</div>
             <div class="series-modal-grid">
                 ${sortedBooks.map((b) => `
-                    <div class="series-modal-item" onclick="${catalogueItemClickHandler(b)}">
+                    <div class="series-modal-item${detailOfflineItemClass(b)}" onclick="${catalogueItemClickHandler(b)}">
                         ${b.cover_url
                             ? `<img class="book-cover" src="/images/${escapeAttr(b.cover_url)}" alt="" loading="lazy">`
                             : '<div class="book-cover-placeholder">No Image</div>'}
@@ -65,7 +126,7 @@ function showGrandSeriesModal(gsId) {
             <div class="gs-modal-section-title">個別アイテム</div>
             <div class="series-modal-grid">
                 ${sortedIndividuals.map((b) => `
-                    <div class="series-modal-item" onclick="${catalogueItemClickHandler(b)}">
+                    <div class="series-modal-item${detailOfflineItemClass(b)}" onclick="${catalogueItemClickHandler(b)}">
                         ${b.cover_url
                             ? `<img class="book-cover" src="/images/${escapeAttr(b.cover_url)}" alt="" loading="lazy">`
                             : '<div class="book-cover-placeholder">No Image</div>'}
@@ -85,6 +146,7 @@ function showGrandSeriesModal(gsId) {
     `;
 
     overlayEl.classList.remove("hidden");
+    activeDetailRefresh = () => showGrandSeriesModal(gsId);
 }
 
 function showSeriesModal(seriesId) {
@@ -95,7 +157,7 @@ function showSeriesModal(seriesId) {
     const sortedItems = typeof sortBookList === "function" ? sortBookList(sItems) : sItems;
 
     const volumesHtml = sortedItems.map((b) => `
-        <div class="series-modal-item" onclick="${catalogueItemClickHandler(b)}">
+        <div class="series-modal-item${detailOfflineItemClass(b)}" onclick="${catalogueItemClickHandler(b)}">
             ${
                 b.cover_url
                     ? `<img class="book-cover" src="/images/${escapeAttr(b.cover_url)}" alt="" loading="lazy">`
@@ -114,6 +176,7 @@ function showSeriesModal(seriesId) {
     `;
 
     overlayEl.classList.remove("hidden");
+    activeDetailRefresh = () => showSeriesModal(seriesId);
 }
 
 async function showDetail(id) {
@@ -153,6 +216,7 @@ async function showDetail(id) {
 
 function renderDetail(book, copies, currentSeries, currentGrandSeries, tracks) {
     tracks = tracks || [];
+    activeDetailRefresh = () => renderDetail(book, copies, currentSeries, currentGrandSeries, tracks);
     const metaParts = [];
     if (book.publisher) metaParts.push(`<div><span class="detail-meta-label">出版社</span>${escapeHtml(book.publisher)}</div>`);
     if (book.publish_date) metaParts.push(`<div><span class="detail-meta-label">出版日</span>${escapeHtml(book.publish_date)}</div>`);
@@ -225,22 +289,16 @@ function renderDetail(book, copies, currentSeries, currentGrandSeries, tracks) {
                 : "";
             tracksHtml += `<div class="detail-tracks">${discLabel}
                 <div class="detail-tracks-list">
-                    ${discTracks.map((t) => `
-                        <div class="detail-track-item${hasAudio && t.file_hash ? ' detail-track-has-audio' : ''}">
+                    ${discTracks.map((t) => {
+                        const unavailable = Boolean(t.file_hash && detailTrackUnavailable(t));
+                        return `
+                        <div class="detail-track-item${hasAudio && t.file_hash ? ' detail-track-has-audio' : ''}${unavailable ? ' is-offline-unavailable' : ''}">
                             <span class="detail-track-num" title="Disc ${d} / Track ${t.track_number}">${numLabel(t.track_number)}</span>
                             <span class="detail-track-title">${escapeHtml(t.title)}</span>
                             ${t.duration ? `<span class="detail-track-duration">${escapeHtml(t.duration)}</span>` : ""}
-                            ${t.file_hash ? `
-                                <span class="detail-track-actions">
-                                    <button class="btn btn-xs btn-ghost detail-track-play" onclick="event.stopPropagation();playPreviewAudio('/audio/${encodeURIComponent(t.file_hash)}',${jsStringAttr(t.title)},this)" aria-label="再生" title="再生">
-                                        <span class="material-icons" aria-hidden="true">play_arrow</span>
-                                    </button>
-                                    <a class="btn btn-xs btn-ghost detail-track-download" href="/audio/${encodeURIComponent(t.file_hash)}" download="${escapeAttr(t.file_name || t.title || "audio")}" onclick="event.stopPropagation()" aria-label="ダウンロード" title="ダウンロード">
-                                        <span class="material-icons" aria-hidden="true">download</span>
-                                    </a>
-                                </span>` : ""}
-                        </div>
-                    `).join("")}
+                            ${t.file_hash ? detailTrackActionsHtml(t, unavailable) : ""}
+                        </div>`;
+                    }).join("")}
                 </div>
             </div>`;
         }
@@ -323,6 +381,7 @@ function closeDetail(e) {
     if (!overlayEl) return;
     if (e && e.target !== overlayEl) return;
     detailRevision += 1;
+    activeDetailRefresh = null;
     overlayEl.classList.add("hidden");
 }
 
@@ -429,12 +488,15 @@ function showCdDetail(cdId) {
             if (revision === detailRevision) renderCdDetail(cd, currentSeries, tracks);
         })
         .catch(() => {
-            if (revision === detailRevision) renderCdDetail(cd, currentSeries, []);
+            if (revision === detailRevision) {
+                renderCdDetail(cd, currentSeries, Array.isArray(rawCd.tracks) ? rawCd.tracks : []);
+            }
         });
 }
 
 function renderCdDetail(cd, currentSeries, tracks) {
     tracks = tracks || [];
+    activeDetailRefresh = () => renderCdDetail(cd, currentSeries, tracks);
     const mediaBadge = `<span class="media-badge media-badge--inline media-badge--${cd.media_type === "audiobook" ? "audiobook" : "cd"}" style="margin-bottom:0.5rem">${cd.media_type === "audiobook" ? "AB" : "CD"}</span>`;
     const metaParts = [];
     if (cd.publisher) metaParts.push(`<div><span class="detail-meta-label">出版社</span>${escapeHtml(cd.publisher)}</div>`);
@@ -469,22 +531,16 @@ function renderCdDetail(cd, currentSeries, tracks) {
                 : "";
             tracksHtml += `<div class="detail-tracks">${discLabel}
                 <div class="detail-tracks-list">
-                    ${discTracks.map((t) => `
-                        <div class="detail-track-item${hasAudio && t.file_hash ? ' detail-track-has-audio' : ''}">
+                    ${discTracks.map((t) => {
+                        const unavailable = Boolean(t.file_hash && detailTrackUnavailable(t));
+                        return `
+                        <div class="detail-track-item${hasAudio && t.file_hash ? ' detail-track-has-audio' : ''}${unavailable ? ' is-offline-unavailable' : ''}">
                             <span class="detail-track-num" title="Disc ${d} / Track ${t.track_number}">${numLabel(t.track_number)}</span>
                             <span class="detail-track-title">${escapeHtml(t.title)}</span>
                             ${t.duration ? `<span class="detail-track-duration">${escapeHtml(t.duration)}</span>` : ""}
-                            ${t.file_hash ? `
-                                <span class="detail-track-actions">
-                                    <button class="btn btn-xs btn-ghost detail-track-play" onclick="event.stopPropagation();playPreviewAudio('/audio/${encodeURIComponent(t.file_hash)}',${jsStringAttr(t.title)},this)" aria-label="再生" title="再生">
-                                        <span class="material-icons" aria-hidden="true">play_arrow</span>
-                                    </button>
-                                    <a class="btn btn-xs btn-ghost detail-track-download" href="/audio/${encodeURIComponent(t.file_hash)}" download="${escapeAttr(t.file_name || t.title || "audio")}" onclick="event.stopPropagation()" aria-label="ダウンロード" title="ダウンロード">
-                                        <span class="material-icons" aria-hidden="true">download</span>
-                                    </a>
-                                </span>` : ""}
-                        </div>
-                    `).join("")}
+                            ${t.file_hash ? detailTrackActionsHtml(t, unavailable) : ""}
+                        </div>`;
+                    }).join("")}
                 </div>
             </div>`;
         }
@@ -522,7 +578,7 @@ function renderCdDetail(cd, currentSeries, tracks) {
             <div id="cd-detail-grand-series-select-container"></div>
         </div>
         <div class="detail-actions">
-            <button class="btn btn-sm btn-primary" onclick="openCdPlayer(${cd.originalId})">
+            <button class="btn btn-sm btn-primary"${detailAlbumUnavailable(cd) ? ' disabled title="オフラインのため再生できません（キャッシュ未保存）"' : ''} onclick="openCdPlayer(${cd.originalId})">
                 <span class="material-icons" style="font-size:1.1em;vertical-align:-0.15em;">play_arrow</span> 再生
             </button>
             <a href="/edit/?mode=cd&cd=${cd.originalId}" class="btn btn-sm btn-outline-accent">編集</a>
@@ -605,6 +661,7 @@ async function assignCdGrandSeries(cdId, value) {
 
 function openCdPlayer(cdId) {
     const cd = (allCds || []).find((item) => item.id === cdId);
+    if (cd && detailAlbumUnavailable(cd)) return;
     if (window.musicPlayer && typeof window.musicPlayer.openCd === "function" && cd) {
         closeDetail();
         if (typeof window.musicPlayer.setAlbums === "function") {

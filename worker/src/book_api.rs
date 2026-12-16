@@ -92,6 +92,8 @@ struct BookSummaryRow {
     primary_author_name: Option<String>,
     #[serde(default, skip_serializing)]
     authors_json: Option<String>,
+    #[serde(default, skip_serializing)]
+    files_json: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -199,7 +201,9 @@ pub async fn list(req: Request, ctx: RouteContext<()>) -> Result<Response> {
         (SELECT json_group_array(json_object('id', a.id, 'ndl_id', a.ndl_id, 'name', a.name, 'transcription', a.transcription, 'sort_order', a.sort_order))
          FROM (SELECT a.id,a.ndl_id,a.name,a.transcription,ba.sort_order
                FROM authors a JOIN book_authors ba ON ba.author_id=a.id
-               WHERE ba.book_id=b.id ORDER BY ba.sort_order,ba.author_id) a) AS authors_json
+               WHERE ba.book_id=b.id ORDER BY ba.sort_order,ba.author_id) a) AS authors_json,
+        (SELECT json_group_array(json_object('id', f.id, 'book_id', f.book_id, 'file_hash', f.file_hash, 'file_name', f.file_name, 'created_at', f.created_at))
+         FROM (SELECT * FROM book_files WHERE book_id = b.id ORDER BY id) f) AS files_json
         FROM books b
         LEFT JOIN copies c ON c.book_id = b.id
         LEFT JOIN lending_history lh ON lh.copy_id = c.id AND lh.returned_date IS NULL";
@@ -249,6 +253,11 @@ pub async fn list(req: Request, ctx: RouteContext<()>) -> Result<Response> {
                 .as_deref()
                 .and_then(|raw| serde_json::from_str(raw).ok())
                 .unwrap_or_default();
+            let files: Vec<serde_json::Value> = row
+                .files_json
+                .as_deref()
+                .and_then(|raw| serde_json::from_str(raw).ok())
+                .unwrap_or_default();
             row.primary_author_name = authors
                 .first()
                 .and_then(|author| author.get("name"))
@@ -258,6 +267,7 @@ pub async fn list(req: Request, ctx: RouteContext<()>) -> Result<Response> {
                 .map_err(|error| worker::Error::from(error.to_string()))?;
             if let Some(object) = value.as_object_mut() {
                 object.insert("authors".into(), serde_json::Value::Array(authors));
+                object.insert("files".into(), serde_json::Value::Array(files));
                 if object
                     .get("media_type")
                     .is_some_and(serde_json::Value::is_null)

@@ -74,7 +74,13 @@ function createIndexedDb() {
     createObjectStore: () => ({}),
     close: () => {},
     transaction() {
-      const transaction = { oncomplete: null, onerror: null, onabort: null };
+      const transaction = { oncomplete: null, onerror: null, onabort: null, _activeCursors: 0 };
+      const scheduleComplete = () => {
+        if (transaction._activeCursors > 0) return;
+        queueMicrotask(() => queueMicrotask(() => {
+          if (transaction._activeCursors === 0 && transaction.oncomplete) transaction.oncomplete();
+        }));
+      };
       transaction.objectStore = () => ({
         get: (key) => run((request) => { request.result = records.get(key); }),
         put: (record) => run((request) => {
@@ -82,10 +88,47 @@ function createIndexedDb() {
           request.result = record.fileHash;
         }),
         delete: (key) => run(() => { records.delete(key); }),
+        openCursor: () => {
+          const request = { result: null, error: null, onsuccess: null, onerror: null };
+          const entries = [...records.entries()].map(([key, value]) => ({ key, value }));
+          let index = 0;
+          let finished = false;
+          const finish = () => {
+            if (finished) return;
+            finished = true;
+            transaction._activeCursors -= 1;
+            scheduleComplete();
+          };
+          transaction._activeCursors += 1;
+          const step = () => {
+            queueMicrotask(() => {
+              if (index >= entries.length) {
+                request.result = null;
+                if (request.onsuccess) request.onsuccess();
+                finish();
+                return;
+              }
+              const entry = entries[index++];
+              let advanced = false;
+              const cursor = {
+                key: entry.key,
+                value: entry.value,
+                continue() {
+                  if (advanced) return;
+                  advanced = true;
+                  step();
+                },
+              };
+              request.result = cursor;
+              if (request.onsuccess) request.onsuccess();
+              if (!advanced) finish();
+            });
+          };
+          step();
+          return request;
+        },
       });
-      queueMicrotask(() => queueMicrotask(() => {
-        if (transaction.oncomplete) transaction.oncomplete();
-      }));
+      scheduleComplete();
       return transaction;
     },
   };
@@ -722,4 +765,50 @@ test("take/peek/invalidate use logical entry identity, not track identity", asyn
   manager.take(second);
   assert.equal(manager.peek(second), null);
   manager.dispose();
+});
+
+test("getAudioCacheSnapshot lists cached records without reading blobs", async () => {
+  const page = createPage({ settings: disabledSettings });
+  await page.loadPolicy();
+  await page.writeCachedRecord("hash1.flac", "original", 5000);
+  await page.writeCachedRecord("hash2.flac", "original", 1200);
+  const snapshot = JSON.stringify(await page.call("getAudioCacheSnapshot()"));
+  assert.equal(
+    snapshot,
+    JSON.stringify({
+      "hash1.flac": { format: "original", size: 5000 },
+      "hash2.flac": { format: "original", size: 1200 },
+    }),
+  );
+  assert.equal(page.call(`audioCacheHasTrack(${snapshot}, ${JSON.stringify(track(1, "hash1.flac"))})`), true);
+  assert.equal(page.call(`audioCacheHasTrack(${snapshot}, ${JSON.stringify(track(3, "missing.flac"))})`), false);
+});
+
+test("audioCacheHasTrack applies the current data saver policy", async () => {
+  const page = createPage({ settings: enabledSettings });
+  await page.loadPolicy();
+  const entry = track(1, "hash1.flac");
+  await page.writeCachedRecord(entry.file_hash, "original", 5000);
+  let snapshot = JSON.stringify(await page.call("getAudioCacheSnapshot()"));
+  assert.equal(
+    page.call(`audioCacheHasTrack(${snapshot}, ${JSON.stringify(entry)})`),
+    false,
+    "an original cache is not usable while the data saver expects a compressed variant",
+  );
+  await page.writeCachedRecord(entry.file_hash, "opus", 640);
+  snapshot = JSON.stringify(await page.call("getAudioCacheSnapshot()"));
+  assert.equal(page.call(`audioCacheHasTrack(${snapshot}, ${JSON.stringify(entry)})`), true);
+
+  const unsupported = createPage({
+    settings: enabledSettings,
+    canPlayType: { [OPUS_MIME]: "", [AAC_MIME]: "" },
+  });
+  await unsupported.loadPolicy();
+  await unsupported.writeCachedRecord(entry.file_hash, "opus", 640);
+  const unsupportedSnapshot = JSON.stringify(await unsupported.call("getAudioCacheSnapshot()"));
+  assert.equal(
+    unsupported.call(`audioCacheHasTrack(${unsupportedSnapshot}, ${JSON.stringify(entry)})`),
+    false,
+    "a compressed cache this browser cannot decode is not considered playable",
+  );
 });

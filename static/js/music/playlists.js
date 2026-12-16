@@ -50,13 +50,16 @@ function renderPlaylistCard(playlist) {
         ? `<img class="music-album-cover" src="${escapeAttr(coverUrl)}" alt="${escapeAttr(playlist.name)}" loading="lazy">`
         : "<div class=\"music-album-coverfallback\"><span class=\"material-icons\">queue_music</span></div>";
     const trackCount = (playlist.tracks || []).filter((entry) => entry.track && entry.track.file_hash).length;
+    const api = window.OfflineAvailability || null;
+    const unavailable = Boolean(api && typeof api.isPlaylistAvailableOffline === "function"
+        && !api.isPlaylistAvailableOffline(playlist));
     return `
-    <div class="music-album music-playlist" data-playlist-id="${playlist.id}" tabindex="0" role="button" aria-label="${escapeAttr(playlist.name)} を表示">
+    <div class="music-album music-playlist${unavailable ? " is-offline-unavailable" : ""}" data-playlist-id="${playlist.id}" tabindex="${unavailable ? "-1" : "0"}" role="button" aria-label="${escapeAttr(playlist.name)} を表示"${unavailable ? ' aria-disabled="true" title="オフラインのため再生できません（キャッシュ未保存）"' : ""}>
         <div class="music-album-coverwrap">
             ${cover}
             <span class="music-album-badge music-album-badge--playlist">PL</span>
             <div class="music-album-play">
-                <button type="button" class="music-album-play-btn" data-album-action="play" aria-label="${escapeAttr(playlist.name)}を再生">
+                <button type="button" class="music-album-play-btn" data-album-action="play"${unavailable ? ' disabled title="オフラインのため再生できません（キャッシュ未保存）"' : ''} aria-label="${escapeAttr(playlist.name)}を再生">
                     <span class="material-icons">play_arrow</span>
                 </button>
             </div>
