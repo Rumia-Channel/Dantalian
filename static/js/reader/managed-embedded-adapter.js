@@ -39,6 +39,38 @@ function disposedError() {
     return Object.assign(new Error("この読書セッションはすでに閉じられています。"), { code: "READER_DISPOSED" });
 }
 
+function readerErrorFromState(client) {
+    if (!client || typeof client.getState !== "function") return null;
+    let state = null;
+    try { state = client.getState(); } catch { return null; }
+    const detail = state && state.status === "error" ? state.error : null;
+    if (!detail || typeof detail !== "object") return null;
+    const code = typeof detail.code === "string" && detail.code.trim() ? detail.code.trim() : null;
+    const message = typeof detail.message === "string" && detail.message.trim() ? detail.message.trim() : null;
+    if (!code && !message) return null;
+    return { code, message };
+}
+
+function enrichOpenError(error, client) {
+    const detail = readerErrorFromState(client);
+    if (!detail) return error;
+    const target = error && typeof error === "object" ? error : new Error(String(error || ""));
+    try {
+        target.readerError = detail;
+        if (!target.code && detail.code) target.code = detail.code;
+        const current = typeof target.message === "string" ? target.message.trim() : "";
+        const generic = !current
+            || /^The book could not be (?:opened|loaded)\.?$/i.test(current)
+            || current === detail.message
+            || current === detail.code;
+        const reason = detail.message || detail.code;
+        if (reason) {
+            target.message = generic ? reason : `${current} (${reason})`;
+        }
+    } catch {}
+    return target;
+}
+
 // 配布物のクライアントを遅延 import する。バージョンクエリは App Shell と同じ
 // 世代を指す (?v= は Service Worker の Bibi 資産キャッシュで無視されるが、
 // デプロイ間でモジュール URL を分けて古い世代の混在を防ぐ)。
@@ -127,11 +159,12 @@ export class ManagedEmbeddedBibiAdapter extends ReaderAdapter {
                 contentHash: resolved.identity.contentHash,
             });
         } catch (error) {
+            const detailedError = enrichOpenError(error, client);
             if (generation === this.generation) {
                 this.status = "error";
                 this.dropClient();
             }
-            throw error;
+            throw detailedError;
         }
         if (generation !== this.generation) throw disposedError();
         this.status = "open";

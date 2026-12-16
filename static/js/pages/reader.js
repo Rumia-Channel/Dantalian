@@ -104,6 +104,64 @@ function renderStatus(container, { message, returnPath, returnLabel, loginUrl })
     return status;
 }
 
+function readerErrorReason(text) {
+    const raw = String(text || "").trim();
+    if (!raw) return "";
+    if (/[\u3040-\u30ff\u3400-\u9fff]/.test(raw)) return raw;
+    const lower = raw.toLowerCase();
+    if (/data invalid|invalid|epub|zip|corrupt/.test(lower)) {
+        return "書籍ファイルの形式が不正か、破損しているため読み込めません。";
+    }
+    if (/404|not found/.test(lower)) {
+        return "書籍ファイルが見つかりません（404 Not Found）。ファイルが削除されていないか確認してください。";
+    }
+    if (/cors|failed to fetch|networkerror|load failed|network/.test(lower)) {
+        return "書籍ファイルを取得できませんでした（ネットワークまたは CORS の制限）。";
+    }
+    if (/fetch canceled|canceled|aborted/.test(lower)) {
+        return "書籍ファイルの取得がキャンセルされました。";
+    }
+    if (/unidentified/.test(lower)) {
+        return "書籍ファイルの形式を識別できませんでした。";
+    }
+    if (/pdf is set to unacceptable|accept-pdf/.test(lower)) {
+        return "この環境では PDF 形式の書籍を開けません。";
+    }
+    if (/401|403|unauthorized|forbidden/.test(lower)) {
+        return "書籍ファイルの認証に失敗しました。ログイン状態を確認してください。";
+    }
+    if (/timeout|timed out|did not become operable|handshake/.test(lower)) {
+        return "リーダーの起動がタイムアウトしました。";
+    }
+    if (/reader_disposed|disposed/.test(lower)) {
+        return "読書画面が閉じられたため、読み込みを中止しました。";
+    }
+    if (/^the book could not be (?:opened|loaded)\.?$/i.test(raw)) {
+        return "リーダーが書籍を開けませんでした（詳細な原因を取得できませんでした）。";
+    }
+    return raw;
+}
+
+export function describeReaderOpenError(error) {
+    const detail = error && typeof error === "object" && error.readerError && typeof error.readerError === "object"
+        ? error.readerError
+        : null;
+    const detailMessage = detail && typeof detail.message === "string" ? detail.message.trim() : "";
+    const detailCode = detail && typeof detail.code === "string" ? detail.code.trim() : "";
+    const rawError = error && typeof error === "object" && typeof error.message === "string"
+        ? error.message.trim()
+        : String(error ?? "").trim();
+    const source = detailMessage || rawError;
+    const explanation = readerErrorReason(source);
+    if (!detail && /[\u3040-\u30ff\u3400-\u9fff]/.test(source)) return source;
+    const detailParts = [];
+    if (detailMessage && detailMessage !== explanation) detailParts.push(detailMessage);
+    const errorCode = detailCode || (error && typeof error === "object" && typeof error.code === "string" ? error.code.trim() : "");
+    if (errorCode && errorCode !== "REQUEST_FAILED") detailParts.push(errorCode);
+    if (detailParts.length) return `${explanation}（${detailParts.join(" / ")}）`;
+    return explanation || "原因を特定できませんでした。";
+}
+
 export async function mount(root, context) {
     const scope = new RouteScope();
     const services = context.services || {};
@@ -288,7 +346,7 @@ function createSession(container, search, launch, router) {
         },
         showError(error) {
             renderStatus(container, {
-                message: `本を開けませんでした。${error?.message ?? error}`,
+                message: `本を開けませんでした。${describeReaderOpenError(error)}`,
                 returnPath,
                 returnLabel,
                 loginUrl: launch.narouLoginUrl(window.narouClient, error),

@@ -11,6 +11,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { ManagedEmbeddedBibiAdapter, MANAGED_NAVIGATION_PATHS } from "../../static/js/reader/managed-embedded-adapter.js";
+import { describeReaderOpenError } from "../../static/js/pages/reader.js";
 
 const LAUNCH_URL = "/vendor/bibi/dantalian.html?book=1&book-key=k&content-hash=h";
 const IDENTITY = { bookKey: "book:1", contentHash: "hash-1" };
@@ -54,11 +55,15 @@ function fakeClientModule(behavior = {}) {
       this.opened = null;
       this.prepareCloseCalls = 0;
       this.disposed = false;
+      this.state = null;
       instances.push(this);
     }
     open(url, identity) {
       this.opened = { url, identity };
-      if (behavior.openError) return Promise.reject(behavior.openError);
+      if (behavior.openError) {
+        if (behavior.openErrorState) this.state = behavior.openErrorState;
+        return Promise.reject(behavior.openError);
+      }
       // 実クライアント同様、dispose で保留中の open は READER_DISPOSED に倒れる。
       return new Promise((resolve, reject) => {
         this._rejectOpen = reject;
@@ -70,7 +75,7 @@ function fakeClientModule(behavior = {}) {
       if (behavior.closeNever) return new Promise(() => {});
       return { closed: true, position: null };
     }
-    getState() { return { status: "ready", operable: true }; }
+    getState() { return this.state || { status: "ready", operable: true }; }
     dispose() {
       this.disposed = true;
       if (this._rejectOpen) {
@@ -156,6 +161,46 @@ test("open drops the iframe and client when the client open fails", async () => 
   assert.equal(mount.children[0].removed, true, "the iframe is removed");
   assert.equal(clientModule.instances[0].disposed, true, "the client is disposed");
   assert.equal(adapter.client, null);
+});
+
+test("open surfaces the Bibi reader error reason instead of the generic message", async () => {
+  const clientModule = fakeClientModule({
+    openError: Object.assign(new Error("The book could not be opened."), { code: "LOAD_FAILED" }),
+    openErrorState: {
+      status: "error",
+      operable: false,
+      error: { code: "LOAD_FAILED", message: "Failed to open the book (Data Invalid)" },
+    },
+  });
+  const { adapter } = makeAdapter({ clientModule });
+  await assert.rejects(adapter.open(VALID_REQUEST), (error) => {
+    assert.equal(error.message, "Failed to open the book (Data Invalid)");
+    assert.equal(error.code, "LOAD_FAILED");
+    assert.deepEqual(error.readerError, {
+      code: "LOAD_FAILED",
+      message: "Failed to open the book (Data Invalid)",
+    });
+    return true;
+  });
+  assert.equal(clientModule.instances[0].disposed, true);
+});
+
+test("reader open errors are explained in Japanese while preserving the raw detail", () => {
+  const dataInvalid = describeReaderOpenError({
+    message: "Failed to open the book (Data Invalid)",
+    code: "LOAD_FAILED",
+    readerError: { code: "LOAD_FAILED", message: "Failed to open the book (Data Invalid)" },
+  });
+  assert.match(dataInvalid, /形式が不正/);
+  assert.match(dataInvalid, /Failed to open the book \(Data Invalid\)/);
+
+  assert.match(describeReaderOpenError({ message: "Failed to open the book (404 Not Found)" }), /見つかりません/);
+  assert.match(describeReaderOpenError({ message: "Failed to open the book (Probably CORS Blocked)" }), /CORS/);
+  assert.match(
+    describeReaderOpenError({ message: "The book could not be opened." }),
+    /詳細な原因を取得できませんでした/,
+  );
+  assert.equal(describeReaderOpenError({ message: "オフラインのため開けませんでした。" }), "オフラインのため開けませんでした。");
 });
 
 test("open rejects when the resolution does not carry a valid identity", async () => {
