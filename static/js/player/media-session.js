@@ -220,7 +220,7 @@ class MediaSessionController {
         const duration = this._duration();
         const clamped = duration > 0 ? Math.min(Math.max(target, 0), duration) : Math.max(target, 0);
         if (typeof this.engine.setPosition === "function") {
-            this.engine.setPosition(clamped);
+            this.engine.setPosition(clamped, "media_controls");
             return true;
         }
         if (duration > 0 && typeof this.engine.seek === "function") {

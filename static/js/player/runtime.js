@@ -686,7 +686,7 @@
             const engine = this._engine;
             if (engine) {
                 try {
-                    if (typeof engine.dispose === "function") engine.dispose();
+                    if (typeof engine.dispose === "function") engine.dispose("runtime");
                     else if (typeof engine.destroy === "function") engine.destroy();
                     else if (typeof engine.pause === "function") engine.pause();
                 } catch (error) {

@@ -61,6 +61,9 @@ class PlayerEngine {
         this._recoveryAttempts = 0;
         this._externalInterruption = false;
         this._recoveryReload = null;
+        // 曲を変更したら _loadToken が変わるため、別の曲には復帰予約を引き継がない。
+        this._heldSourceLoad = null;
+        this._retrySourceLoad = null;
         this._consecutiveErrors = 0;
         this._errorCountedKey = null;
         this._errorAdvanceScheduledKey = null;
@@ -98,6 +101,8 @@ class PlayerEngine {
             stalled: () => this._onAudioBufferingEvent("stalled"),
             suspend: () => this._onAudioBufferingEvent("suspend"),
             volumechange: () => this._onAudioVolumeChange(),
+            seeking: () => this._diagMedia("seeking", "media_event"),
+            seeked: () => this._diagMedia("seeked", "media_event"),
         };
         this._audioEventNames = Object.keys(this._audioEventHandlers);
         this._lifecycleListeners = [];
@@ -377,6 +382,7 @@ class PlayerEngine {
     }
 
     loadQueue(entries, startIndex = 0) {
+        this._diagMedia("queue_load_request", "loadQueue", { startIndex });
         this._cancelBufferWait();
         this._restorePlaybackWarmup(this._playRequestId, true);
         this._playActivationPending = false;
@@ -452,6 +458,7 @@ class PlayerEngine {
             trackId: track && track.id !== undefined ? track.id : null,
             fileHash: track && track.file_hash ? String(track.file_hash) : null,
             index: this.index,
+            queueIndex: this.index,
         };
     }
 
@@ -1208,6 +1215,7 @@ class PlayerEngine {
         if (this._disposed) return null;
         if (reason !== "activation_warmup") this._armPlaybackGuard(loadToken, playRequestId);
         this._resumeVolumeGraph();
+        const requestTrackId = this.current()?.id ?? null;
         this._diagMedia("audio_play_request", reason, {
             loadToken,
             playRequestId,
@@ -1222,7 +1230,7 @@ class PlayerEngine {
         if (playPromise && typeof playPromise.then === "function") {
             playPromise.then(
                 () => {
-                    this._diagMedia("audio_play_resolved", reason, { loadToken, playRequestId });
+                    this._diagMedia("audio_play_resolved", reason, { loadToken, playRequestId, requestTrackId });
                     if (
                         loadToken === this._loadToken
                         && playRequestId === this._playRequestId
@@ -1240,6 +1248,7 @@ class PlayerEngine {
                 },
                 (error) => {
                     this._diagMedia("audio_play_reject", reason, {
+                        requestTrackId,
                         loadToken,
                         playRequestId,
                         errorName: error && error.name ? String(error.name) : null,
@@ -1268,12 +1277,13 @@ class PlayerEngine {
         return playPromise;
     }
 
-    async _loadCurrent(autoplay) {
+    async _loadCurrent(autoplay, retrySource = false) {
         if (autoplay) this._applyVolume();
         this._cancelBufferWait();
         this._restorePlaybackWarmup(this._playRequestId, true);
         this._resetPlaybackRecovery({ resetBudget: true, clearExternal: true });
         const token = ++this._loadToken;
+        this._retrySourceLoad = retrySource ? token : null;
         this._playRequestId += 1;
         const entry = this.currentEntry();
         this._loading = true;
@@ -1348,6 +1358,7 @@ class PlayerEngine {
 
     play() {
         if (this._disposed) return;
+        this._diagMedia("play_command", "play");
         this._resetPlaybackRecovery({ resetBudget: true, clearExternal: true });
         this._applyVolume();
         const allowActivationWarmup = this._hasUserActivation();
@@ -1365,6 +1376,12 @@ class PlayerEngine {
             } catch {}
         }
         if (this._loading) return;
+        // 再生不能な src が残っていても、明示的な再生は同じ曲の再解決から始める。
+        if (this.current() && (this.state === "error" || this.audio.error || this._heldSourceLoad === this._loadToken)) {
+            this._diagMedia("source_retry", "explicit_play");
+            this._loadCurrent(true, true);
+            return;
+        }
         if (this.current() && !this.audio.src) {
             this._loadCurrent(true);
             return;
@@ -1391,12 +1408,14 @@ class PlayerEngine {
     }
 
     toggle() {
-        if (this.audio.paused) this.play();
+        this._diagMedia("toggle_command", "toggle");
+        if (this.audio.paused || this.audio.error || this.state === "error" || this._heldSourceLoad === this._loadToken) this.play();
         else this.pause();
     }
 
     get isPlaying() {
-        return !this.audio.paused && !this.audio.ended;
+        return this.state !== "error" && !this.audio.error && this._heldSourceLoad !== this._loadToken
+            && !this.audio.paused && !this.audio.ended;
     }
 
     // ---------- ended / 自動進行 ----------
@@ -1623,6 +1642,8 @@ class PlayerEngine {
             this._cancelPendingPlaybackRecovery();
             this._diagMedia("playback_recovery_cancelled", "media_playing_event", { pendingReason });
         }
+        this._heldSourceLoad = null;
+        this._retrySourceLoad = null;
         this._consecutiveErrors = 0;
         this._errorCountedKey = null;
         this._errorAdvanceScheduledKey = null;
@@ -1670,13 +1691,12 @@ class PlayerEngine {
     }
 
     _onAudioError() {
-        const source = this._sourceCandidates[this._sourceIndex] || "";
-        this._diag("media_error", {
+        this._diagMedia("media_error", "source", {
             sourceIndex: this._sourceIndex,
             sourceCount: this._sourceCandidates.length,
-            code: this.audio.error && this.audio.error.code !== undefined ? this.audio.error.code : null,
-            url: source,
-            ...this._trackLogFields(this.current()),
+            sourceFormat: this._sourceFormat(),
+            code: this.audio.error?.code ?? null,
+            online: typeof navigator !== "undefined" ? navigator.onLine : null,
         });
         this._handleSourceError();
     }
@@ -1698,7 +1718,8 @@ class PlayerEngine {
     // ---------- ソースエラーと自律スキップ ----------
 
     _handleSourceError() {
-        if (this._disposed || this._sourceCandidates.length === 0 || this.state === "idle") return;
+        if (this._disposed || this._sourceCandidates.length === 0 || this.state === "idle"
+            || this.state === "error" || this._heldSourceLoad === this._loadToken) return;
         this._cancelPendingPlaybackRecovery();
         this._disarmPlaybackGuard();
         this._recoveryReload = null;
@@ -1729,6 +1750,21 @@ class PlayerEngine {
             }
             return;
         }
+        // 非表示中に最後のネットワーク候補もメタデータ取得前に失敗した。
+        // 別の曲へ即時に進んでも、通信障害ならキューを連続して消費してしまう。
+        const source = this._sourceCandidates[this._sourceIndex] || "";
+        if (this._retrySourceLoad !== this._loadToken && this._documentHidden()
+            && this._playRequested && !this._userPaused && !this._externalInterruption
+            && this.audio.readyState === 0 && this.audio.networkState === 3
+            && /^(?:https?:|\/)/i.test(source)) {
+            this._cancelBufferWait();
+            this._heldSourceLoad = this._loadToken;
+            this._playRequestId += 1; // 最後の play() の遅延 reject で回復処理を重ねない。
+            this._setState("interrupted");
+            this._emit("playstate", false);
+            this._diagMedia("source_held", "hidden_no_source");
+            return;
+        }
         this._handleTrackFailure("media_error");
     }
 
@@ -1737,7 +1773,6 @@ class PlayerEngine {
     }
 
     _handleTrackFailure(reason) {
-        const entry = this.currentEntry();
         const key = this._errorKey();
         if (this._errorCountedKey !== key) {
             this._consecutiveErrors += 1;
@@ -1745,14 +1780,12 @@ class PlayerEngine {
         }
         const maxConsecutive = Math.min(Math.max(this.queue.length, 0), 5);
         const autonomous = this.autoAdvance && this._playRequested && this.queue.length > 0;
-        this._diag("media_error", {
-            reason,
+        this._diagMedia("track_failed", reason, {
             consecutiveErrors: this._consecutiveErrors,
             maxConsecutive,
             autonomous,
-            ...(entry ? this._trackLogFields(entry.track) : { index: this.index }),
         });
-        if (!autonomous || this._consecutiveErrors >= maxConsecutive) {
+        if (this._retrySourceLoad === this._loadToken || !autonomous || this._consecutiveErrors >= maxConsecutive) {
             this._failQueue(reason);
             return;
         }
@@ -1793,6 +1826,7 @@ class PlayerEngine {
         this._resetPlaybackRecovery();
         this._playRequested = false;
         this._setState("error");
+        this._emit("playstate", false);
         const payload = {
             track: entry ? entry.track : null,
             index: this.index,
@@ -1832,6 +1866,7 @@ class PlayerEngine {
     }
 
     prev() {
+        this._diagMedia("previous_command", "prev");
         if (this.queue.length === 0) return false;
         if (this.audio.currentTime > 3) {
             this.audio.currentTime = 0;
@@ -1858,6 +1893,7 @@ class PlayerEngine {
     playQueueIndex(index) {
         const numericIndex = Number(index);
         if (!Number.isInteger(numericIndex) || numericIndex < 0 || numericIndex >= this.queue.length) return false;
+        this._diagMedia("track_select", "playQueueIndex", { toIndex: numericIndex });
         this.index = numericIndex;
         this._rebuildPlayOrder(this.index);
         this._userPaused = false;
@@ -1924,14 +1960,19 @@ class PlayerEngine {
     seek(fraction) {
         const dur = this.getDuration();
         if (!isFinite(dur) || dur <= 0) return;
-        this.audio.currentTime = Math.min(Math.max(fraction, 0), 1) * dur;
+        const target = Math.min(Math.max(fraction, 0), 1) * dur;
+        this._diagMedia("seek_request", "seek", { target });
+        this.audio.currentTime = target;
     }
 
-    setPosition(seconds) {
+    setPosition(seconds, origin = "setPosition") {
         const position = Number(seconds);
         if (!Number.isFinite(position) || position < 0) return false;
         const duration = this.getDuration();
-        this.audio.currentTime = duration > 0 ? Math.min(position, duration) : position;
+        const target = duration > 0 ? Math.min(position, duration) : position;
+        const reason = ["media_controls", "audiobook_resume"].includes(origin) ? origin : "setPosition";
+        this._diagMedia("seek_request", reason, { target });
+        this.audio.currentTime = target;
         this._emit("time", this.getPosition());
         return true;
     }
@@ -2303,6 +2344,12 @@ class PlayerEngine {
         ) {
             return;
         }
+        if (this._heldSourceLoad === this._loadToken) {
+            if (this._documentHidden()) return;
+            this._diagMedia("source_retry", reason);
+            this._loadCurrent(true, true);
+            return;
+        }
         this._resumeVolumeGraph();
         if (!this.audio.paused || this._bufferWait) return;
         if (!["interrupted", "paused", "playing", "buffering"].includes(this.state)) return;
@@ -2315,9 +2362,10 @@ class PlayerEngine {
 
     // ---------- 破棄 ----------
 
-    dispose() {
+    dispose(origin) {
         if (this._disposed) return;
         this._disposed = true;
+        this._diagMedia("dispose", origin === "runtime" ? "runtime" : "direct");
         this._cancelBufferWait();
         this._resetPlaybackRecovery();
         for (const entry of this._lifecycleListeners.splice(0)) {
@@ -2340,6 +2388,5 @@ class PlayerEngine {
             } catch {}
         }
         this.listeners = {};
-        this._diag("dispose", {});
     }
 }

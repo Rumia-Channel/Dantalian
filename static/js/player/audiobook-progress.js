@@ -434,7 +434,7 @@ class AudiobookProgressManager {
         if (this._duration() <= 0) return false;
         this._pendingResume = null;
         try {
-            if (typeof this.engine.setPosition === "function") this.engine.setPosition(pending.position);
+            if (typeof this.engine.setPosition === "function") this.engine.setPosition(pending.position, "audiobook_resume");
         } catch (error) {
             this._report("setPosition failed", error);
             return false;
