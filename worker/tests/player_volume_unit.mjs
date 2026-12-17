@@ -197,7 +197,7 @@ test("iPadOS webaudio mode uses GainNode volume and keeps it across track change
   assert.equal(page.audibleLevel(), 0.6, "track changes must keep the selected level");
 });
 
-test("iPadOS webaudio keeps one AudioContext and the gain level across a natural standby handoff", async () => {
+test("iPadOS webaudio keeps one AudioContext, element and gain level across a natural track change", async () => {
   const page = playerPage({ engineOptions: { outputMode: "webaudio" } });
   const { engine } = page;
   engine.setVolume(0.45);
@@ -208,20 +208,19 @@ test("iPadOS webaudio keeps one AudioContext and the gain level across a natural
   assert.equal(page.contexts.length, 1);
 
   const firstAudio = engine.audio;
-  assert.ok(engine._standby && engine._standby.audio !== firstAudio, "the next track is preloaded on the standby element");
   const context = page.contexts[0];
   firstAudio.end();
   await settle();
 
-  const nextAudio = engine.audio;
-  assert.notEqual(nextAudio, firstAudio, "natural advance promotes the standby element");
+  assert.equal(engine.audio, firstAudio, "natural advance reuses the original user-activated element");
+  assert.equal(page.elements.length, 1, "no second Audio element is created");
   assert.equal(engine.state, "playing");
   assert.equal(page.contexts.length, 1, "the AudioContext is reused rather than closed between tracks");
   assert.equal(context.closed, false);
-  assert.equal(nextAudio.sourceNode.context, context, "the promoted element is routed through the same context");
-  assert.equal(page.audibleLevel(), 0.45, "the gain stays applied after the handoff");
+  assert.equal(firstAudio.sourceNode.context, context, "the element stays routed through the same context");
+  assert.equal(page.audibleLevel(), 0.45, "the gain stays applied after the track change");
   engine.setVolume(0.2);
-  assert.equal(page.audibleLevel(), 0.2, "volume changes still apply after the handoff");
+  assert.equal(page.audibleLevel(), 0.2, "volume changes still apply after the track change");
 
   engine.setOutputMode("native");
   assert.equal(context.closed, true);

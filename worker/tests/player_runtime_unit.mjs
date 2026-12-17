@@ -363,7 +363,7 @@ test("constructor defaults, state machine payload, on unsubscribe and off", asyn
   assert.equal(queueEvents.length, 0, "off must remove the listener");
 });
 
-test("ended advance hands off to a preloaded standby element without reloading the ended element", async () => {
+test("ended advance reloads the existing audio element with a prefetched body synchronously", async () => {
   const resolved = new Map([
     [2, { urls: ["blob:prefetched-next", "/fallback/track-2"], sizes: [100, 200], cachedUrl: "blob:prefetched-next", cachedFormat: "opus" }],
   ]);
@@ -376,15 +376,12 @@ test("ended advance hands off to a preloaded standby element without reloading t
     getCachedAudioSource: async () => { idbCalls += 1; return null; },
   });
   const { engine } = page;
-  const firstAudio = engine.audio;
   engine.loadQueue(makeTracks(3));
   engine.play();
   await flush();
   assert.equal(engine.state, "playing");
-  assert.equal(engine.audio, firstAudio, "the current track remains on its original element");
-  assert.ok(engine._standby && engine._standby.audio !== firstAudio, "the next track is prepared on a separate audio element");
-  const standbyAudio = engine._standby.audio;
-  assert.equal(standbyAudio.src, "blob:prefetched-next");
+  assert.equal(page.elements.length, 1, "playback uses a single user-activated Audio element");
+  const firstAudio = engine.audio;
 
   page.ops.length = 0;
   apiCalls = 0;
@@ -393,26 +390,25 @@ test("ended advance hands off to a preloaded standby element without reloading t
   firstAudio.end();
 
   assert.equal(engine.index, 1, "advance happens in the ended event's synchronous turn");
-  assert.equal(engine.audio, standbyAudio);
+  assert.equal(engine.audio, firstAudio, "the original Audio element is preserved for OS audio-session continuity");
+  assert.equal(page.elements.length, 1, "no standby Audio element is created");
   assert.equal(engine.audio.src, "blob:prefetched-next");
-  assert.ok(page.ops.includes("end"));
-  assert.ok(page.ops.includes("play"), "the already prepared standby element starts playing");
-  assert.ok(!page.ops.includes("src:blob:prefetched-next"), "the ended element is never reloaded with the next track");
-  assert.equal(firstAudio.src, "/audio/track-3.wav", "the ended element is recycled only for the following standby, never for the already prepared next track");
+  assert.deepEqual(page.ops, ["end", "src:blob:prefetched-next", "load", "play"],
+    "the same element swaps to the prefetched body, calls load(), then play() without awaiting");
   assert.equal(apiCalls, 0, "no playability API await in the critical path");
   assert.equal(idbCalls, 0, "no IndexedDB await in the critical path");
   assert.equal(page.timers.length, timerCount, "no deadline timer is needed for the synchronous switch");
-  assert.ok(prefetchManager.takeResolvedCalls.includes(2), "the next track body was claimed before the transition");
+  assert.deepEqual(prefetchManager.takeResolvedCalls.at(-1), 2);
   assert.ok(prefetchManager.scheduleCalls.at(-1).length > 0, "multi-track prefetch is scheduled after play");
   assert.ok(eventNames(page.diagnostics).includes("prefetch_hit"));
-  assert.ok(eventNames(page.diagnostics).includes("audio_element_switch"));
+  assert.ok(eventNames(page.diagnostics).includes("audio_source_reload"));
   assert.ok(eventNames(page.diagnostics).includes("auto_advance"));
 
   await flush();
   assert.equal(engine.state, "playing");
 });
 
-test("hidden ended advance plays the preloaded network standby without waiting for the API", async () => {
+test("hidden ended advance uses the synchronous fallback on the same element without waiting for the API", async () => {
   let fallbackCalls = 0;
   let apiCalls = 0;
   const page = createRuntimePage({
@@ -424,7 +420,6 @@ test("hidden ended advance plays the preloaded network standby without waiting f
   engine.loadQueue(makeTracks(2));
   engine.play();
   await flush();
-  assert.ok(fallbackCalls >= 1, "sync fallback candidates prepared the next track while visible");
   page.setHidden(true);
 
   page.ops.length = 0;
@@ -433,16 +428,16 @@ test("hidden ended advance plays the preloaded network standby without waiting f
   firstAudio.end();
 
   assert.equal(engine.index, 1);
-  assert.notEqual(engine.audio, firstAudio);
+  assert.equal(engine.audio, firstAudio);
   assert.equal(engine.audio.src, "/sync/track-2.wav");
-  assert.equal(fallbackCalls, 0, "promotion itself does not need to resolve a fallback");
+  assert.deepEqual(page.ops, ["end", "src:/sync/track-2.wav", "load", "play"]);
+  assert.equal(fallbackCalls, 1);
   assert.equal(apiCalls, 0, "hidden critical path must not wait for the API");
   assert.ok(!page.ops.includes("pause"));
-  assert.ok(page.ops.includes("play"));
   assert.ok(eventNames(page.diagnostics).includes("fallback_sync"));
 });
 
-test("hidden manual next uses the standby and prev/playQueueIndex switch synchronously without awaiting", async () => {
+test("hidden manual next/prev/playQueueIndex switch the existing media element synchronously", async () => {
   const page = createRuntimePage({
     audioSourceCandidates: (track) => [`/sync/${track.file_hash}`],
   });
@@ -456,28 +451,24 @@ test("hidden manual next uses the standby and prev/playQueueIndex switch synchro
   page.ops.length = 0;
   assert.equal(engine.next(), true);
   assert.equal(engine.index, 1);
-  assert.notEqual(engine.audio, firstAudio);
+  assert.equal(engine.audio, firstAudio);
   assert.equal(engine.audio.src, "/sync/track-2.wav");
-  assert.ok(page.ops.includes("play"));
-  assert.ok(!page.ops.includes("src:/sync/track-2.wav"), "the prepared track is not reloaded on the active element");
-  const secondAudio = engine.audio;
+  assert.deepEqual(page.ops, ["src:/sync/track-2.wav", "load", "play"]);
 
   page.ops.length = 0;
   assert.equal(engine.prev(), true);
   assert.equal(engine.index, 0);
+  assert.equal(engine.audio, firstAudio);
   assert.equal(engine.audio.src, "/sync/track-1.wav");
-  assert.ok(page.ops.includes("src:/sync/track-1.wav"));
-  assert.ok(page.ops.includes("load"));
-  assert.ok(page.ops.includes("play") || page.ops.includes("end"));
+  assert.deepEqual(page.ops, ["src:/sync/track-1.wav", "load", "play"]);
 
   page.ops.length = 0;
   assert.equal(engine.playQueueIndex(2), true);
   assert.equal(engine.index, 2);
+  assert.equal(engine.audio, firstAudio);
   assert.equal(engine.audio.src, "/sync/track-3.wav");
-  assert.ok(page.ops.includes("src:/sync/track-3.wav"));
-  assert.ok(page.ops.includes("load"));
-  assert.ok(page.ops.includes("play"));
-  assert.ok(secondAudio === engine.audio || firstAudio === engine.audio, "only the two pooled elements are used");
+  assert.deepEqual(page.ops, ["src:/sync/track-3.wav", "load", "play"]);
+  assert.equal(page.elements.length, 1, "manual navigation also preserves the single media element");
 });
 
 test("five tracks advance autonomously in order and the final track ends the queue", async () => {
@@ -893,7 +884,7 @@ test("the runtime engine works unchanged when the PlayerQueueSnapshot global is 
   assert.equal(storageData.size, 0, "nothing is written without the snapshot module");
 });
 
-test("hidden next-track pause recovers from the media event and verifies real progress", async () => {
+test("hidden next-track pause recovers from the media event and verifies recent position progress", async () => {
   const page = createRuntimePage({ mediaSession: true });
   const controller = page.createMediaSessionController();
   const { engine } = page;
@@ -906,7 +897,8 @@ test("hidden next-track pause recovers from the media event and verifies real pr
   firstAudio.end();
   await flush();
   const nextAudio = engine.audio;
-  assert.notEqual(nextAudio, firstAudio);
+  assert.equal(nextAudio, firstAudio, "the original user-activated element stays active");
+  assert.equal(page.elements.length, 1);
   assert.equal(engine.index, 1);
   assert.equal(engine.state, "playing");
   assert.equal(page.mediaSessionStub.playbackState, "playing");
@@ -933,7 +925,7 @@ test("hidden next-track pause recovers from the media event and verifies real pr
   await flush();
   await fireTimer(page, 1500);
   assert.equal(engine._playbackGuard, null, "a progressing track disarms the startup watchdog");
-  assert.ok(eventNames(page.diagnostics).includes("playback_verified"));
+  assert.ok(eventNames(page.diagnostics).includes("playback_progress_observed"));
   assert.equal(page.mediaSessionStub.playbackState, "playing");
   controller.dispose();
 });
@@ -1082,55 +1074,108 @@ test("MediaSession never publishes paused during a natural track handoff", async
   controller.dispose();
 });
 
-test("standby upgrades from the network fallback to the prefetched body before handoff", async () => {
+test("pending audio-body prefetch is not revoked when the same element falls back to network", async () => {
   const prefetchManager = makePrefetchManager({
     fallback: (entry) => ({ urls: [`/fallback/${entry.track.file_hash}`], sizes: [200], fromPlayabilityCache: false }),
   });
-  let bodyReady = false;
-  prefetchManager.peek = (entry) => entry.track.id === 2
-    ? { state: bodyReady ? "ready" : "pending", url: bodyReady ? "blob:upgraded-next" : null }
-    : null;
-  prefetchManager.takeResolved = function takeResolved(entry) {
-    this.takeResolvedCalls.push(entry.track.id);
-    if (entry.track.id !== 2 || !bodyReady) return null;
-    return {
-      urls: ["blob:upgraded-next", "/fallback/track-2.wav"],
-      sizes: [100, 200],
-      cachedUrl: "blob:upgraded-next",
-      cachedFormat: "opus",
-      fromPrefetch: true,
-      fromPlayabilityCache: false,
-      audioBodyReady: true,
-    };
-  };
+  const pendingBody = { state: "pending", url: null };
+  prefetchManager.peek = (entry) => entry.track.id === 2 ? pendingBody : null;
   const page = createRuntimePage({ prefetchManager });
   const { engine } = page;
   engine.loadQueue(makeTracks(3));
   engine.play();
   await flush();
-  const firstAudio = engine.audio;
-  const standby = engine._standby;
-  assert.ok(standby);
-  assert.equal(standby.audio.src, "/fallback/track-2.wav", "a pending blob does not block preloading the network fallback");
-  assert.equal(standby.audioBodyReady, false);
-  assert.ok(!prefetchManager.takeResolvedCalls.includes(2), "pending prefetch ownership is not revoked");
-
-  bodyReady = true;
-  firstAudio.currentTime = 0.4;
-  firstAudio.dispatchEvent(new Event("timeupdate"));
-  await flush();
-  assert.equal(standby.audio.src, "blob:upgraded-next", "the standby is upgraded in place once the body is ready");
-  assert.equal(standby.audioBodyReady, true);
-  assert.ok(eventNames(page.diagnostics).includes("standby_body_ready"));
-  assert.ok(eventNames(page.diagnostics).includes("prefetch_hit"));
-
+  const audio = engine.audio;
   page.setHidden(true);
   page.ops.length = 0;
-  firstAudio.end();
-  assert.equal(engine.audio, standby.audio);
-  assert.equal(engine.audio.src, "blob:upgraded-next");
-  assert.ok(page.ops.includes("play"));
-  assert.ok(!page.ops.includes("src:blob:upgraded-next"), "the body-prefetched standby is not reloaded at the track boundary");
+  audio.end();
+
+  assert.equal(engine.audio, audio);
+  assert.equal(audio.src, "/fallback/track-2.wav", "the network fallback is used while the body is still pending");
+  assert.deepEqual(page.ops, ["end", "src:/fallback/track-2.wav", "load", "play"]);
+  assert.ok(!prefetchManager.takeResolvedCalls.includes(2), "taking a pending prefetch would revoke its in-flight body");
+  const advance = page.diagnostics.filter((entry) => entry.event === "auto_advance").at(-1);
+  assert.equal(advance.fields.audioBodyReady, false);
+  assert.equal(advance.fields.elementReused, true);
+  assert.equal(advance.fields.sourceKind, "network");
+  assert.ok(eventNames(page.diagnostics).includes("fallback_sync"));
+});
+
+test("waiting followed by playing cancels queued recovery without a redundant play or stuck buffering state", async () => {
+  const page = createRuntimePage({ mediaSession: true });
+  const controller = page.createMediaSessionController();
+  const { engine } = page;
+  engine.loadQueue(makeTracks(2));
+  engine.play();
+  await flush();
+  const audio = engine.audio;
+  page.setHidden(true);
+  await flush();
+  page.ops.length = 0;
+  audio.end();
+  assert.deepEqual(page.ops, ["end", "src:/audio/track-2.wav", "load", "play"]);
+  assert.equal(engine.audio, audio);
+  assert.equal(engine.state, "buffering");
+
+  // Reproduce the v0.5.11 device order: play -> waiting -> playing within a few milliseconds,
+  // while the pipelined play()/playing events from the original request are still queued.
+  audio.currentTime = 0.01;
+  audio.dispatchEvent(new Event("play"));
+  assert.equal(engine.state, "playing");
+  audio.dispatchEvent(new Event("waiting"));
+  assert.equal(engine.state, "interrupted");
+  assert.ok(pendingTimer(page, 200), "waiting schedules the delayed recovery");
+  audio.dispatchEvent(new Event("playing"));
+  assert.equal(engine.state, "playing", "the playing event restores the state immediately");
+  assert.equal(engine._recoveryPending, null, "the pending waiting recovery is cancelled");
+  assert.equal(pendingTimer(page, 200), undefined);
+  await flush();
+
+  assert.ok(eventNames(page.diagnostics).includes("playback_recovery_scheduled"));
+  assert.ok(eventNames(page.diagnostics).includes("playback_recovery_cancelled"));
+  assert.equal(page.diagnostics.filter((entry) => entry.event === "playback_recovery_attempt").length, 0);
+  assert.equal(page.ops.filter((op) => op === "play").length, 1, "playing must not call play() a second time");
+  assert.equal(engine.state, "playing");
+  assert.equal(page.mediaSessionStub.playbackState, "playing");
+
+  audio.currentTime = 1.5;
+  audio.dispatchEvent(new Event("timeupdate"));
+  await flush();
+  await fireTimer(page, 1500);
+  assert.equal(engine._playbackGuard, null);
+  const progress = page.diagnostics.filter((entry) => entry.event === "playback_progress_observed").at(-1);
+  assert.ok(progress);
+  assert.equal(progress.fields.detail.audibleOutputConfirmed, false, "progress is not reported as proof of audible output");
+  assert.equal(engine.state, "playing", "state never remains stuck at buffering after unlocking");
+  assert.equal(page.ops.filter((op) => op === "play").length, 1);
+  controller.dispose();
+});
+
+test("diagnostics record muted, volume, playbackRate and volumechange events", async () => {
+  const page = createRuntimePage();
+  const { engine } = page;
+  engine.loadQueue(makeTracks(1));
+  engine.play();
+  await flush();
+  const audio = engine.audio;
+  engine.setVolume(0.35);
+  audio.playbackRate = 1.25;
+  audio.dispatchEvent(new Event("volumechange"));
+  await flush();
+  let event = page.diagnostics.filter((entry) => entry.event === "volumechange").at(-1);
+  assert.ok(event);
+  assert.equal(event.fields.playRequested, true);
+  assert.equal(event.fields.detail.media.muted, false);
+  assert.equal(event.fields.detail.media.volume, 0.35);
+  assert.equal(event.fields.detail.media.playbackRate, 1.25);
+
+  engine.toggleMute();
+  audio.dispatchEvent(new Event("volumechange"));
+  await flush();
+  event = page.diagnostics.filter((entry) => entry.event === "volumechange").at(-1);
+  assert.equal(event.fields.detail.media.muted, true);
+  assert.equal(event.fields.detail.media.volume, 0);
+  assert.equal(event.fields.detail.media.playbackRate, 1.25);
 });
 
 test("hidden WebAudio interruption resumes its AudioContext and explicit play recovers after external focus loss", async () => {
@@ -1218,7 +1263,7 @@ test("a natural-end pause event is ignored before it can pause Media Session", a
 
   endedAudio.dispatchEvent(new Event("ended"));
   assert.equal(engine.index, 1);
-  assert.notEqual(engine.audio, endedAudio);
+  assert.equal(engine.audio, endedAudio, "the same element reloads the next track");
   assert.equal(playbackStates.includes("paused"), false, "Media Session stays playing across the handoff");
   assert.equal(page.mediaSessionStub.playbackState, "playing");
   await flush();
@@ -1249,7 +1294,7 @@ test("startup watchdog rejects a stale early position tick and schedules recover
   assert.ok(page.ops.includes("play"), "frozen playback is retried even without a pause event");
 });
 
-test("hidden shuffle plus queue repeat hands off preloaded standbys for more than ten tracks", async () => {
+test("hidden shuffle plus queue repeat reloads the single audio element for more than ten tracks", async () => {
   const page = createRuntimePage();
   const { engine } = page;
   engine.loadQueue(makeTracks(12));
@@ -1265,9 +1310,11 @@ test("hidden shuffle plus queue repeat hands off preloaded standbys for more tha
     page.ops.length = 0;
     endedAudio.end();
     assert.equal(engine.index, expected, `handoff ${round + 1} follows playOrder`);
-    assert.notEqual(engine.audio, endedAudio, "each automatic transition uses the preloaded standby");
+    assert.equal(engine.audio, endedAudio, "each automatic transition preserves the original audio element");
+    assert.equal(page.elements.length, 1);
+    assert.ok(page.ops.includes(`src:${engine.audio.src}`));
+    assert.ok(page.ops.includes("load"));
     assert.ok(page.ops.includes("play"));
-    assert.ok(!page.ops.includes(`src:${engine.audio.src}`), "the promoted element is played without reloading its source");
     seen.add(engine.current().id);
   }
   assert.equal(seen.size, 12, "all twelve tracks play across the shuffle cycle and its repeat");
@@ -1275,7 +1322,7 @@ test("hidden shuffle plus queue repeat hands off preloaded standbys for more tha
   assert.equal(engine.state, "playing");
 });
 
-test("handoff diagnostics record media snapshot, source kind, visibility and Media Session state", async () => {
+test("source reload diagnostics record media snapshot, source kind, visibility and Media Session state", async () => {
   const page = createRuntimePage({ mediaSession: true });
   const controller = page.createMediaSessionController();
   const { engine } = page;
@@ -1288,7 +1335,7 @@ test("handoff diagnostics record media snapshot, source kind, visibility and Med
   active.end();
   await flush();
 
-  const switchDiag = page.diagnostics.find((entry) => entry.event === "audio_element_switch");
+  const switchDiag = page.diagnostics.find((entry) => entry.event === "audio_source_reload");
   assert.ok(switchDiag);
   assert.equal(switchDiag.fields.reason, "ended");
   assert.equal(switchDiag.fields.detail.before.ended, true);
@@ -1303,7 +1350,7 @@ test("handoff diagnostics record media snapshot, source kind, visibility and Med
 
   const advanceDiag = page.diagnostics.filter((entry) => entry.event === "auto_advance").at(-1);
   assert.ok(advanceDiag);
-  assert.equal(advanceDiag.fields.elementSwitched, true);
+  assert.equal(advanceDiag.fields.elementReused, true);
   assert.equal(advanceDiag.fields.audioBodyReady, false);
   assert.equal(advanceDiag.fields.metadataPrefetched, false);
 
