@@ -61,8 +61,6 @@ class PlayerEngine {
         this._recoveryAttempts = 0;
         this._externalInterruption = false;
         this._recoveryReload = null;
-        this._spareAudio = null;
-        this._standby = null;
         this._consecutiveErrors = 0;
         this._errorCountedKey = null;
         this._errorAdvanceScheduledKey = null;
@@ -80,7 +78,6 @@ class PlayerEngine {
         this._audioEventHandlers = {
             timeupdate: () => {
                 this._observePlaybackProgress();
-                this._refreshStandbySourceFromPrefetch("timeupdate");
                 this._emit("time", this.getPosition());
             },
             loadedmetadata: () => {
@@ -100,6 +97,7 @@ class PlayerEngine {
             waiting: () => this._onAudioBufferingEvent("waiting"),
             stalled: () => this._onAudioBufferingEvent("stalled"),
             suspend: () => this._onAudioBufferingEvent("suspend"),
+            volumechange: () => this._onAudioVolumeChange(),
         };
         this._audioEventNames = Object.keys(this._audioEventHandlers);
         this._lifecycleListeners = [];
@@ -189,6 +187,20 @@ class PlayerEngine {
         const sourceKind = this._cacheObjectUrl && source === this._cacheObjectUrl
             ? "blob"
             : (source.startsWith("blob:") ? "blob" : (source ? "network" : "none"));
+        let muted = null;
+        let volume = null;
+        let playbackRate = null;
+        try {
+            if (typeof target.muted === "boolean") muted = target.muted;
+        } catch {}
+        try {
+            const value = Number(target.volume);
+            if (Number.isFinite(value)) volume = value;
+        } catch {}
+        try {
+            const value = Number(target.playbackRate);
+            if (Number.isFinite(value)) playbackRate = value;
+        } catch {}
         return {
             currentTime: Number.isFinite(Number(target.currentTime)) ? Number(target.currentTime) : null,
             paused: typeof target.paused === "boolean" ? target.paused : null,
@@ -196,6 +208,9 @@ class PlayerEngine {
             readyState: Number.isFinite(Number(target.readyState)) ? Number(target.readyState) : null,
             networkState: Number.isFinite(Number(target.networkState)) ? Number(target.networkState) : null,
             buffered,
+            muted,
+            volume,
+            playbackRate,
             sourceKind,
             mediaSessionPlaybackState,
             visibilityState,
@@ -366,7 +381,6 @@ class PlayerEngine {
         this._restorePlaybackWarmup(this._playRequestId, true);
         this._playActivationPending = false;
         this._resetPlaybackRecovery({ resetBudget: true, clearExternal: true });
-        this._clearStandby("load_queue");
         this.audio.pause();
         this.queue = (entries || []).map((entry) => this._normalizeEntry(entry)).filter(Boolean);
         this.index = this.queue.length > 0
@@ -411,7 +425,6 @@ class PlayerEngine {
         this._syncPlayOrderAfterAppend(previousLength);
         this._emit("queuechange", this.queue);
         this._schedulePrefetch("queue_append");
-        this._prepareNextAudioElement("queue_append");
         return additions.length;
     }
 
@@ -656,208 +669,13 @@ class PlayerEngine {
         }
     }
 
-    // ---------- 次曲用の待機 Audio 要素 (ロック画面での曲間継続) ----------
+    // ---------- 次曲の先読みデータ ----------
 
-    // 現在の Audio 要素から src/load/play で再出発する代わりに、次曲を別の Audio 要素へ
-    // あらかじめ読み込んでおき、曲の終端では再生中の要素に触れずに待機側へ交代する。
-    // これにより自然終了時のリソース再読み込みが再生セッションを分断しない。
-    // MSE で単一ストリームへ連結する案は、配信形式が複数コンテナ・コーデックにまたがり
-    // クライアント側の再セグメント化が必要になるため採らない。待機要素方式は形式非依存で、
-    // Blob 先読みが間に合わない場合も同期フォールバック音源をそのまま利用できる。
-    _ensureSpareAudioElement() {
-        if (this._spareAudio && this._spareAudio !== this.audio) return this._spareAudio;
-        this._spareAudio = this._createAudioElement();
-        return this._spareAudio;
-    }
+    // 次曲は同じ HTMLAudioElement のまま src/load/play で切り替える。モバイル PWA では
+    // ロック画面中に別の Audio 要素へ交代すると、currentTime と play() は成功しても
+    // OS の音声出力セッションを引き継げず無音になる。音声本体の Blob 先読みは
+    // prefetchManager 側で行い、再生要素はユーザー操作で開始した単一要素を維持する。
 
-    _clearStandby(reason = "clear") {
-        const standby = this._standby;
-        if (!standby) return;
-        this._standby = null;
-        if (standby.cacheObjectUrl) this._releaseObjectUrl(standby.cacheObjectUrl);
-        const audio = standby.audio;
-        if (audio && audio !== this.audio) {
-            this._spareAudio = audio;
-            try {
-                if (!audio.paused) audio.pause();
-            } catch {}
-            try {
-                audio.removeAttribute("src");
-                audio.load();
-            } catch {}
-        }
-        this._diag("standby_clear", { reason, index: this.index });
-    }
-
-    _configureStandbyAudio(standby, resolved, reason) {
-        const audio = standby.audio;
-        if (!audio) return false;
-        const previousUrl = standby.cacheObjectUrl;
-        standby.sourceCandidates = Array.isArray(resolved.urls) ? [...resolved.urls] : [];
-        standby.sourceSizes = Array.isArray(resolved.sizes) ? [...resolved.sizes] : [];
-        standby.sourceIndex = 0;
-        standby.cacheObjectUrl = resolved.cachedUrl || null;
-        standby.cacheFormat = resolved.cachedFormat || null;
-        standby.fromPrefetch = Boolean(resolved.fromPrefetch);
-        standby.audioBodyReady = Boolean(resolved.cachedUrl);
-        standby.fromPlayabilityCache = Boolean(resolved.fromPlayabilityCache);
-        standby.preparedAt = Date.now();
-        if (previousUrl && previousUrl !== standby.cacheObjectUrl) this._releaseObjectUrl(previousUrl);
-        if (standby.sourceCandidates.length === 0) return false;
-        try {
-            if (!audio.paused) audio.pause();
-        } catch {}
-        audio.preload = "auto";
-        try {
-            audio.src = standby.sourceCandidates[0] || "";
-            audio.load();
-        } catch (error) {
-            this._diag("media_load_error", { reason, error, ...this._trackLogFields(standby.entry?.track) });
-        }
-        try {
-            audio.currentTime = 0;
-        } catch {}
-        this._diag("standby_prepare", {
-            reason,
-            nextIndex: this.queue.indexOf(standby.entry),
-            audioBodyReady: standby.audioBodyReady,
-            metadataOnly: !standby.audioBodyReady && standby.fromPlayabilityCache,
-            sourceKind: standby.audioBodyReady ? "blob" : "network",
-            urlCount: standby.sourceCandidates.length,
-            ...this._trackLogFields(standby.entry?.track),
-        });
-        return true;
-    }
-
-    _prepareNextAudioElement(reason = "prepare") {
-        if (this._disposed || !this.autoAdvance || this.queue.length === 0 || this.index < 0) {
-            this._clearStandby(reason);
-            return false;
-        }
-        if (this.repeatMode === "track") {
-            this._clearStandby(reason);
-            return false;
-        }
-        const nextIndex = this._peekNextIndex();
-        const entry = nextIndex === null ? null : this.queue[nextIndex];
-        if (!entry || nextIndex === this.index) {
-            this._clearStandby(reason);
-            return false;
-        }
-        if (this._standby && this._standby.entry === entry && this._standby.audio !== this.audio) {
-            this._refreshStandbySourceFromPrefetch(reason);
-            return true;
-        }
-        if (this._standby) this._clearStandby(reason);
-
-        const audio = this._ensureSpareAudioElement();
-        const standby = {
-            audio,
-            entry,
-            sourceCandidates: [],
-            sourceSizes: [],
-            sourceIndex: 0,
-            cacheObjectUrl: null,
-            cacheFormat: null,
-            fromPrefetch: false,
-            audioBodyReady: false,
-            fromPlayabilityCache: false,
-            preparedAt: 0,
-        };
-        this._standby = standby;
-        const manager = this.prefetchManager;
-        let consumePrefetch = true;
-        if (manager && typeof manager.peek === "function") {
-            let peek = null;
-            try {
-                peek = manager.peek(entry);
-            } catch {}
-            // 取得中の先読みを takeResolved で破棄しない。ready な本体だけを消費し、
-            // pending の間は同期フォールバックを待機要素へ読み込み、完了後に差し替える。
-            consumePrefetch = Boolean(peek && peek.state === "ready" && peek.url);
-        }
-        const resolved = this._resolveEntrySync(entry, `standby_${reason}`, { consumePrefetch });
-        standby.metadataPrefetched = Boolean(resolved.fromPlayabilityCache);
-        if (!this._configureStandbyAudio(standby, resolved, reason)) {
-            this._diag("standby_empty", { reason, nextIndex, ...this._trackLogFields(entry.track) });
-            return false;
-        }
-        return true;
-    }
-
-    _refreshStandbySourceFromPrefetch(reason = "refresh") {
-        const standby = this._standby;
-        if (!standby || standby.audioBodyReady || this._disposed) return false;
-        const manager = this.prefetchManager;
-        if (!manager || typeof manager.peek !== "function") return false;
-        const nextIndex = this._peekNextIndex();
-        if (nextIndex === null || nextIndex === this.index || this.queue[nextIndex] !== standby.entry) return false;
-        let peek = null;
-        try {
-            peek = manager.peek(standby.entry);
-        } catch {
-            return false;
-        }
-        if (!peek || peek.state !== "ready" || !peek.url) return false;
-        const resolved = this._resolveEntrySync(standby.entry, `standby_upgrade_${reason}`, { consumePrefetch: true });
-        if (!resolved.cachedUrl) return false;
-        const configured = this._configureStandbyAudio(standby, resolved, `upgrade_${reason}`);
-        if (configured) {
-            this._diag("standby_body_ready", {
-                reason,
-                nextIndex,
-                audioBodyReady: true,
-                ...this._trackLogFields(standby.entry?.track),
-                detail: { media: this._mediaSnapshot(standby.audio) },
-            });
-        }
-        return configured;
-    }
-
-    _promoteStandbyElement(entry, reason) {
-        const standby = this._standby;
-        if (!standby || standby.entry !== entry || standby.audio === this.audio || standby.audio === null) {
-            return null;
-        }
-        if (!Array.isArray(standby.sourceCandidates) || standby.sourceCandidates.length === 0) return null;
-        const oldAudio = this.audio;
-        const before = this._mediaSnapshot(oldAudio);
-        this._standby = null;
-        this._detachAudioElement(oldAudio);
-        try {
-            if (!oldAudio.paused) oldAudio.pause();
-        } catch {}
-        this._releaseCachedObjectUrl();
-        oldAudio.removeAttribute?.("src"); // 解放用。待機側へ再利用するまで再生には関与しない。
-        this._spareAudio = oldAudio;
-
-        this.audio = standby.audio;
-        this._sourceCandidates = [...standby.sourceCandidates];
-        this._sourceIndex = standby.sourceIndex || 0;
-        this._sourceSizes = [...standby.sourceSizes];
-        this._cacheObjectUrl = standby.cacheObjectUrl || null;
-        this._cacheFormat = standby.cacheFormat || null;
-        this._attachAudioElement(this.audio);
-        this._applyVolume();
-        try {
-            this.audio.currentTime = 0;
-        } catch {}
-        const after = this._mediaSnapshot(this.audio);
-        this._diag("audio_element_switch", {
-            reason,
-            audioBodyReady: Boolean(standby.audioBodyReady),
-            fromPrefetch: Boolean(standby.fromPrefetch),
-            metadataPrefetched: Boolean(standby.metadataPrefetched),
-            sourceKind: standby.audioBodyReady ? "blob" : "network",
-            ...this._trackLogFields(entry.track),
-            detail: { before, after },
-        });
-        return {
-            audioBodyReady: Boolean(standby.audioBodyReady),
-            fromPrefetch: Boolean(standby.fromPrefetch),
-            metadataPrefetched: Boolean(standby.metadataPrefetched),
-        };
-    }
 
     // ---------- バッファ待ち (イベント駆動) ----------
 
@@ -1137,9 +955,9 @@ class PlayerEngine {
         guard.progressed = true;
         const elapsed = Date.now() - guard.startedAt;
         if (!this._documentHidden() || (elapsed >= AUDIO_START_VERIFY_MS && this._playbackContextRunning())) {
-            this._diag("playback_verified", {
+            this._diag("playback_progress_observed", {
                 ...this._trackLogFields(this.current()),
-                detail: { elapsedMs: elapsed, trigger: "progress", media: this._mediaSnapshot(audio) },
+                detail: { elapsedMs: elapsed, trigger: "progress", audibleOutputConfirmed: false, media: this._mediaSnapshot(audio) },
             });
             this._disarmPlaybackGuard();
         }
@@ -1168,9 +986,9 @@ class PlayerEngine {
             return;
         }
         if (progressRecent && !audio.paused && !audio.ended && this._playbackContextRunning()) {
-            this._diag("playback_verified", {
+            this._diag("playback_progress_observed", {
                 ...this._trackLogFields(this.current()),
-                detail: { elapsedMs: elapsed, trigger, media: this._mediaSnapshot(audio) },
+                detail: { elapsedMs: elapsed, trigger, audibleOutputConfirmed: false, media: this._mediaSnapshot(audio) },
             });
             this._disarmPlaybackGuard();
             return;
@@ -1327,6 +1145,17 @@ class PlayerEngine {
         ) {
             return false;
         }
+        const audio = this.audio;
+        if (
+            (reason === "waiting" || reason === "stalled")
+            && this.state === "playing"
+            && !audio.paused
+            && !audio.ended
+            && this._playbackContextRunning()
+        ) {
+            this._diagMedia("playback_recovery_skipped", reason, { skip: "already_playing" });
+            return false;
+        }
         if (this._recoveryAttempts >= AUDIO_RECOVERY_MAX_ATTEMPTS) {
             this._schedulePlaybackRecovery(reason, { immediate: true });
             return false;
@@ -1334,7 +1163,6 @@ class PlayerEngine {
         this._recoveryAttempts += 1;
         const attempt = this._recoveryAttempts;
         const previousReason = reason;
-        const audio = this.audio;
         this._diagMedia("playback_recovery_attempt", reason, {
             attempt,
             maxAttempts: AUDIO_RECOVERY_MAX_ATTEMPTS,
@@ -1395,6 +1223,20 @@ class PlayerEngine {
             playPromise.then(
                 () => {
                     this._diagMedia("audio_play_resolved", reason, { loadToken, playRequestId });
+                    if (
+                        loadToken === this._loadToken
+                        && playRequestId === this._playRequestId
+                        && this._playRequested
+                        && !this._disposed
+                        && !this.audio.paused
+                        && !this.audio.ended
+                        && this.state === "buffering"
+                        && this._playbackContextRunning()
+                    ) {
+                        // 既に再生中の要素へ play() を再要求した場合は playing イベントが
+                        // 再発火しない。成功解決後も buffering のまま固着させない。
+                        this._setState("playing");
+                    }
                 },
                 (error) => {
                     this._diagMedia("audio_play_reject", reason, {
@@ -1431,7 +1273,6 @@ class PlayerEngine {
         this._cancelBufferWait();
         this._restorePlaybackWarmup(this._playRequestId, true);
         this._resetPlaybackRecovery({ resetBudget: true, clearExternal: true });
-        this._clearStandby("load_current");
         const token = ++this._loadToken;
         this._playRequestId += 1;
         const entry = this.currentEntry();
@@ -1454,7 +1295,7 @@ class PlayerEngine {
 
         this._setState("resolving");
         // 現在曲の解決を待つ間も次曲の本体取得を開始し、ロック画面へ入る前に
-        // 待機要素と Blob 先読みの両方を進めておく。
+        // 次曲 Blob の先読みを進めておく。
         this._schedulePrefetch("load_start");
         let resolved = null;
         try {
@@ -1503,7 +1344,6 @@ class PlayerEngine {
             this._setState("paused");
         }
         this._schedulePrefetch("load");
-        if (this._sourceCandidates.length > 0) this._prepareNextAudioElement("load");
     }
 
     play() {
@@ -1591,7 +1431,6 @@ class PlayerEngine {
     _advanceAfterEndedInternal() {
         if (this.repeatMode === "track") {
             this._resetPlaybackRecovery({ resetBudget: true, clearExternal: true });
-            this._clearStandby("repeat_track");
             const playRequestId = ++this._playRequestId;
             this._setState("transitioning");
             try {
@@ -1622,8 +1461,10 @@ class PlayerEngine {
         return this.next(true);
     }
 
-    // ended の同期クリティカルパス。await・timer を挟まず次曲へ切り替える。
-    // 通常は待機済みの別 Audio 要素へ交代し、再生中だった要素の src/load は触らない。
+    // ended の同期クリティカルパス。await・timer を挟まず単一の Audio 要素のまま次曲へ切り替える。
+    // モバイル PWA のロック画面では、Audio 要素を交代すると play() と currentTime は進んでも
+    // OS の音声出力セッションを失って無音になる。Blob 先読みした音源も、ユーザー操作で
+    // 再生を開始したこの要素へ読み込み直して継続する。
     _transitionToIndexSync(step, reason) {
         if (!step || this._disposed) return false;
         const previousIndex = this.index;
@@ -1636,8 +1477,6 @@ class PlayerEngine {
             fromIndex: previousIndex,
             toIndex: this.index,
             nextTrackId: entry?.track?.id ?? null,
-            standbyReady: Boolean(this._standby && this._standby.entry === entry),
-            standbyBodyReady: Boolean(this._standby && this._standby.audioBodyReady),
         });
         this._setState("transitioning");
         this._cancelBufferWait();
@@ -1650,44 +1489,54 @@ class PlayerEngine {
         this._playRequested = true;
         this._userPaused = false;
 
-        this._refreshStandbySourceFromPrefetch(reason);
-        const promoted = this._promoteStandbyElement(entry, reason);
-        const elementSwitched = Boolean(promoted);
-        let resolvedInfo = promoted || { fromPrefetch: false, audioBodyReady: false, metadataPrefetched: false };
-        if (!promoted) {
-            if (this._standby) this._clearStandby("transition_mismatch");
-            const resolved = this._resolveEntrySync(entry, reason);
-            resolvedInfo = {
-                fromPrefetch: Boolean(resolved.fromPrefetch),
-                audioBodyReady: Boolean(resolved.audioBodyReady),
-                metadataPrefetched: Boolean(resolved.fromPlayabilityCache),
-            };
-            this._releaseCachedObjectUrl(resolved.cachedUrl);
-            this._cacheObjectUrl = resolved.cachedUrl;
-            this._cacheFormat = resolved.cachedFormat;
-            this._sourceCandidates = resolved.urls;
-            this._sourceSizes = resolved.sizes;
-            this._sourceIndex = 0;
-            if (this._sourceCandidates.length === 0) {
-                this._emit("trackchange", entry.track);
-                this._handleTrackFailure("resolve_empty");
-                return true;
-            }
-            this.audio.preload = "auto";
-            this.audio.src = this._sourceCandidates[0] || "";
-            // 待機要素が用意できない経路 (待機音源なし・手動の非表示遷移など) の
-            // フォールバック。従来どおり同期スタック内で load() を明示する。
+        const manager = this.prefetchManager;
+        let consumePrefetch = true;
+        if (manager && typeof manager.peek === "function") {
+            let peek = null;
             try {
-                this.audio.load();
-            } catch (error) {
-                this._diag("media_load_error", { error, ...this._trackLogFields(entry.track) });
-            }
-            this._setState("buffering");
-            this._requestAudioPlay(reason, token, playRequestId);
-        } else {
-            this._setState("buffering");
-            this._requestAudioPlay(reason, token, playRequestId);
+                peek = manager.peek(entry);
+            } catch {}
+            consumePrefetch = Boolean(peek && peek.state === "ready" && peek.url);
         }
+        const resolved = this._resolveEntrySync(entry, reason, { consumePrefetch });
+        const resolvedInfo = {
+            fromPrefetch: Boolean(resolved.fromPrefetch),
+            audioBodyReady: Boolean(resolved.audioBodyReady),
+            metadataPrefetched: Boolean(resolved.fromPlayabilityCache),
+        };
+        this._releaseCachedObjectUrl(resolved.cachedUrl);
+        this._cacheObjectUrl = resolved.cachedUrl;
+        this._cacheFormat = resolved.cachedFormat;
+        this._sourceCandidates = resolved.urls;
+        this._sourceSizes = resolved.sizes;
+        this._sourceIndex = 0;
+        if (this._sourceCandidates.length === 0) {
+            this._emit("trackchange", entry.track);
+            this._handleTrackFailure("resolve_empty");
+            return true;
+        }
+
+        this.audio.preload = "auto";
+        this.audio.src = this._sourceCandidates[0] || "";
+        // ロック画面では src 差し替え後の読み込み再開が遅延することがあるため、
+        // 曲終了イベントの同期スタック内で load() を明示してから play() する。
+        try {
+            this.audio.load();
+        } catch (error) {
+            this._diag("media_load_error", { error, ...this._trackLogFields(entry.track) });
+        }
+        const afterSwitch = this._mediaSnapshot(this.audio);
+        this._diag("audio_source_reload", {
+            reason,
+            audioBodyReady: resolvedInfo.audioBodyReady,
+            fromPrefetch: resolvedInfo.fromPrefetch,
+            metadataPrefetched: resolvedInfo.metadataPrefetched,
+            sourceKind: resolvedInfo.audioBodyReady ? "blob" : "network",
+            ...this._trackLogFields(entry.track),
+            detail: { before: beforeSwitch, after: afterSwitch },
+        });
+        this._setState("buffering");
+        this._requestAudioPlay(reason, token, playRequestId);
         this._emit("trackchange", entry.track);
         this._diag("auto_advance", {
             reason,
@@ -1697,18 +1546,16 @@ class PlayerEngine {
             prefetched: Boolean(resolvedInfo.fromPrefetch),
             audioBodyReady: Boolean(resolvedInfo.audioBodyReady),
             metadataPrefetched: Boolean(resolvedInfo.metadataPrefetched),
-            elementSwitched,
+            elementReused: true,
             sourceKind: resolvedInfo.audioBodyReady ? "blob" : "network",
             ...this._trackLogFields(entry.track),
             detail: {
                 before: beforeSwitch,
                 after: this._mediaSnapshot(this.audio),
                 visibilityState: this._mediaSnapshot(this.audio).visibilityState,
-                standbyPrepared: elementSwitched,
             },
         });
         this._schedulePrefetch(reason);
-        this._prepareNextAudioElement(reason);
         if (previousTrack && previousTrack !== entry.track) {
             // 診断上の追跡用。再生制御には使わない。
             this._diag("source_switch", { reason, fromTrackId: previousTrack.id ?? null, toTrackId: entry.track.id ?? null });
@@ -1719,7 +1566,6 @@ class PlayerEngine {
     _finishQueue() {
         this._cancelBufferWait();
         this._resetPlaybackRecovery();
-        this._clearStandby("queue_finished");
         if (!this.audio.ended) {
             try {
                 this.audio.pause();
@@ -1746,12 +1592,6 @@ class PlayerEngine {
             this._playActivationPending = false;
             return this._transitionToIndexSync({ index: this.index, order: null }, "next");
         }
-        if (this._standby && this._standby.entry === this.currentEntry()) {
-            // 表示中でも、次曲として本体まで準備済みなら待機要素へ交代する。
-            // _loadCurrent で待機側を破棄して同じ曲を再取得しない。
-            this._playActivationPending = false;
-            return this._transitionToIndexSync({ index: this.index, order: null }, "next");
-        }
         this._loadCurrent(true);
         return true;
     }
@@ -1760,7 +1600,9 @@ class PlayerEngine {
 
     _onAudioPlay() {
         this._diagMedia("play", "media_play_event");
-        if (this._recoveryPending && !this.audio.paused) this._cancelPendingPlaybackRecovery();
+        if (this._recoveryPending && !this.audio.paused && this._playbackContextRunning()) {
+            this._cancelPendingPlaybackRecovery();
+        }
         this._emit("playstate", true);
         this._resumeVolumeGraph();
         if (this._playbackGuard && this._playbackGuard.audio === this.audio) {
@@ -1773,6 +1615,14 @@ class PlayerEngine {
         this._diagMedia("playing", "media_playing_event");
         if (this._recoveryReload && this._recoveryReload.audio === this.audio) this._recoveryReload = null;
         if (this.audio.error || this.state === "error" || this._errorAdvanceScheduledKey === this._errorKey()) return;
+        // waiting/stalled の直後に playing が届いた場合、予約済みの復旧は不要。
+        // ここで解除しないと正常再生中にもう一度 play() を呼び、内部状態も
+        // buffering のまま残ってしまう。Web Audio は Context が running の場合だけ成功とみなす。
+        if (this._recoveryPending && this._playbackContextRunning()) {
+            const pendingReason = this._recoveryPending.reason;
+            this._cancelPendingPlaybackRecovery();
+            this._diagMedia("playback_recovery_cancelled", "media_playing_event", { pendingReason });
+        }
         this._consecutiveErrors = 0;
         this._errorCountedKey = null;
         this._errorAdvanceScheduledKey = null;
@@ -1839,6 +1689,10 @@ class PlayerEngine {
                 this._schedulePlaybackRecovery(event, { immediate: false });
             }
         }
+    }
+
+    _onAudioVolumeChange() {
+        this._diagMedia("volumechange", "media_volume_event");
     }
 
     // ---------- ソースエラーと自律スキップ ----------
@@ -1937,7 +1791,6 @@ class PlayerEngine {
         const entry = this.currentEntry();
         this._cancelBufferWait();
         this._resetPlaybackRecovery();
-        this._clearStandby("queue_failed");
         this._playRequested = false;
         this._setState("error");
         const payload = {
@@ -1958,7 +1811,6 @@ class PlayerEngine {
         this._emit("shuffle", this.shuffle);
         this._emit("queuechange", this.queue);
         this._schedulePrefetch("shuffle");
-        this._prepareNextAudioElement("shuffle");
     }
 
     toggleShuffle() {
@@ -1971,7 +1823,6 @@ class PlayerEngine {
         this.repeatMode = mode;
         this._emit("repeat", this.repeatMode);
         this._schedulePrefetch("repeat");
-        this._prepareNextAudioElement("repeat");
         return this.repeatMode;
     }
 
@@ -2042,7 +1893,6 @@ class PlayerEngine {
         } else {
             this._rebuildPlayOrder(this.index);
             this._schedulePrefetch("queue_remove");
-            this._prepareNextAudioElement("queue_remove");
         }
         this._emit("queuechange", this.queue);
         return true;
@@ -2053,7 +1903,6 @@ class PlayerEngine {
         this._cancelBufferWait();
         this._restorePlaybackWarmup(this._playRequestId, true);
         this._resetPlaybackRecovery({ resetBudget: true, clearExternal: true });
-        this._clearStandby("clear_queue");
         this._playActivationPending = false;
         this._loading = false;
         this._playRequested = false;
@@ -2306,7 +2155,6 @@ class PlayerEngine {
         };
         this._cancelBufferWait();
         this._resetPlaybackRecovery({ resetBudget: true, clearExternal: true });
-        this._clearStandby("output_mode_change");
         this._closeVolumeGraph();
         this._detachAudioElement(oldAudio);
         try {
@@ -2315,7 +2163,6 @@ class PlayerEngine {
 
         const fresh = this._createAudioElement();
         this.audio = fresh;
-        this._spareAudio = null;
         this._attachAudioElement(fresh);
         try {
             fresh.playbackRate = snapshot.playbackRate;
@@ -2343,7 +2190,6 @@ class PlayerEngine {
             const playRequestId = ++this._playRequestId;
             this._requestAudioPlay("output_mode_change", this._loadToken, playRequestId);
         }
-        this._prepareNextAudioElement("output_mode_change");
     }
 
     setOutputMode(mode) {
@@ -2474,15 +2320,6 @@ class PlayerEngine {
         this._disposed = true;
         this._cancelBufferWait();
         this._resetPlaybackRecovery();
-        this._clearStandby("dispose");
-        if (this._spareAudio && this._spareAudio !== this.audio) {
-            try {
-                this._spareAudio.pause();
-            } catch {}
-            try {
-                this._spareAudio.removeAttribute("src");
-            } catch {}
-        }
         for (const entry of this._lifecycleListeners.splice(0)) {
             try {
                 entry.target.removeEventListener(entry.event, entry.handler);
