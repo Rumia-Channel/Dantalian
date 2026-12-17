@@ -1390,3 +1390,124 @@ test("a pause arriving while a hidden buffering recovery is pending keeps that r
   assert.equal(engine.state, "playing");
   assert.ok(page.ops.includes("play"));
 });
+
+async function startHiddenWithUnavailableSources() {
+  const page = createRuntimePage({
+    hidden: true, initiallyBuffered: false,
+    audioSourceSelectionSync: track => ({
+      urls: ["opus", "aac", "original"].map(format => "/mock/" + track.id + "/" + format),
+    }),
+    audioSourceSelection: async track => ({ urls: ["/retried/" + track.id] }),
+  });
+  const { engine, audio } = page;
+  const normalPlay = audio.play.bind(audio);
+  const requests = [];
+  audio.play = function () {
+    requests.push(engine.current().id);
+    this.paused = false;
+    return new Promise((resolve, reject) => setImmediate(() => {
+      this.networkState = 2;
+      this.dispatchEvent(new Event("play"));
+      this.dispatchEvent(new Event("waiting"));
+      this.networkState = 3;
+      this.emitError();
+      reject(new DOMException("No source", "NotSupportedError"));
+    }));
+  };
+  engine.loadQueue(makeTracks(8).map((track, i) => ({ ...track, id: 277 + i })), 1);
+  engine.play();
+  await flush(24);
+  audio.play = normalPlay;
+  assert.deepEqual(requests, [278, 278, 278]);
+  assert.equal(engine.current().id, 278);
+  assert.equal(engine.isPlaying, false);
+  assert.equal(engine.playRequested, true);
+  assert.equal(engine.state, "interrupted");
+  assert.equal(page.timerCount(), 0);
+  const errors = page.diagnostics.filter(row => row.event === "media_error");
+  assert.deepEqual(errors.map(row => row.fields.detail.sourceIndex), [0, 1, 2]);
+  assert.equal(errors[2].fields.detail.code, 4);
+  assert.equal(errors[2].fields.queueIndex, 1);
+  assert.equal(eventNames(page.diagnostics).includes("transition_begin"), false);
+  return page;
+}
+
+test("hidden no-source errors retain the track and retry once when visible", async () => {
+  const page = await startHiddenWithUnavailableSources();
+  page.windowTarget.dispatchEvent(new Event("pageshow"));
+  assert.equal(eventNames(page.diagnostics).includes("source_retry"), false);
+  page.setHidden(false);
+  page.windowTarget.dispatchEvent(new Event("pageshow"));
+  await flush();
+  assert.equal(page.audio.src, "/retried/278");
+  page.audio.emitCanPlay();
+  await flush();
+  assert.equal(page.engine.state, "playing");
+  assert.equal(page.engine.current().id, 278);
+  assert.equal(page.diagnostics.filter(row => row.event === "source_retry").length, 1);
+  page.audio.end();
+  await flush();
+  assert.equal(page.engine.current().id, 279);
+});
+
+test("a failed foreground retry stops at the retained track and one tap reloads it", async () => {
+  const page = await startHiddenWithUnavailableSources();
+  page.setHidden(false);
+  await flush();
+  page.audio.networkState = 3;
+  page.audio.paused = false;
+  page.audio.emitError();
+  await flush();
+  assert.equal(page.engine.state, "error");
+  assert.equal(page.engine.playRequested, false);
+  assert.equal(page.engine.isPlaying, false);
+  assert.equal(page.engine.current().id, 278);
+  page.setHidden(true);
+  page.setHidden(false);
+  await flush();
+  assert.equal(page.engine.state, "error");
+  page.engine.toggle();
+  await flush();
+  assert.equal(page.ops.filter(op => op === "src:/retried/278").length, 2);
+  page.audio.emitCanPlay();
+  await flush();
+  assert.equal(page.engine.state, "playing");
+  assert.equal(page.engine.current().id, 278);
+});
+
+test("manual pause and disposal cancel a held track's automatic restart", async () => {
+  for (const action of ["pause", "dispose", "clearQueue"]) {
+    const page = await startHiddenWithUnavailableSources();
+    page.engine[action]();
+    page.setHidden(false);
+    page.windowTarget.dispatchEvent(new Event("pageshow"));
+    await flush();
+    assert.equal(eventNames(page.diagnostics).includes("source_retry"), false);
+    assert.equal(page.ops.includes("src:/retried/278"), false);
+  }
+});
+
+test("changing the queue while hidden invalidates the old source retry", async () => {
+  const page = await startHiddenWithUnavailableSources();
+  page.engine.loadQueue(makeTracks(2), 0);
+  page.engine.play();
+  await flush();
+  page.setHidden(false);
+  await flush();
+  assert.equal(page.engine.current().id, 1);
+  assert.equal(eventNames(page.diagnostics).includes("source_retry"), false);
+});
+
+test("position diagnostics distinguish the engine slider and Media Session controls", async () => {
+  const page = createRuntimePage({ mediaSession: true });
+  const controller = page.createMediaSessionController();
+  page.engine.loadQueue(makeTracks(2));
+  page.engine.play();
+  await flush();
+  page.engine.seek(0.5);
+  page.mediaSessionStub.handlers.get("seekto")({ seekTime: 25 });
+  const seeks = page.diagnostics.filter(row => row.event === "seek_request");
+  assert.deepEqual(seeks.map(row => row.fields.detail.reason), ["seek", "media_controls"]);
+  assert.deepEqual(seeks.map(row => row.fields.detail.target), [15, 25]);
+  controller.dispose();
+});
