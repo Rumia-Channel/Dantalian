@@ -59,6 +59,11 @@ function playerPage({
       });
       return Promise.resolve();
     }
+    end() {
+      this.ended = true;
+      this.paused = true;
+      this.dispatchEvent(new Event("ended"));
+    }
   }
 
   class AudioNode {
@@ -190,6 +195,37 @@ test("iPadOS webaudio mode uses GainNode volume and keeps it across track change
   page.gesture(() => engine.next());
   await settle();
   assert.equal(page.audibleLevel(), 0.6, "track changes must keep the selected level");
+});
+
+test("iPadOS webaudio keeps one AudioContext and the gain level across a natural standby handoff", async () => {
+  const page = playerPage({ engineOptions: { outputMode: "webaudio" } });
+  const { engine } = page;
+  engine.setVolume(0.45);
+  engine.loadQueue(tracks);
+  page.gesture(() => engine.play());
+  await settle();
+  assert.equal(page.audibleLevel(), 0.45);
+  assert.equal(page.contexts.length, 1);
+
+  const firstAudio = engine.audio;
+  assert.ok(engine._standby && engine._standby.audio !== firstAudio, "the next track is preloaded on the standby element");
+  const context = page.contexts[0];
+  firstAudio.end();
+  await settle();
+
+  const nextAudio = engine.audio;
+  assert.notEqual(nextAudio, firstAudio, "natural advance promotes the standby element");
+  assert.equal(engine.state, "playing");
+  assert.equal(page.contexts.length, 1, "the AudioContext is reused rather than closed between tracks");
+  assert.equal(context.closed, false);
+  assert.equal(nextAudio.sourceNode.context, context, "the promoted element is routed through the same context");
+  assert.equal(page.audibleLevel(), 0.45, "the gain stays applied after the handoff");
+  engine.setVolume(0.2);
+  assert.equal(page.audibleLevel(), 0.2, "volume changes still apply after the handoff");
+
+  engine.setOutputMode("native");
+  assert.equal(context.closed, true);
+  assert.equal(engine.audio.paused, false, "switching back to native keeps playing");
 });
 
 test("desktop Safari always uses direct element volume even when webaudio is requested", async () => {

@@ -61,6 +61,8 @@ function createRuntimePage({
   // "player": queue-snapshot.js + runtime.js を sandbox へ読み込む (最終キュー snapshot のテスト用)。
   // "runtime": runtime.js だけを読み込む (PlayerQueueSnapshot グローバルが無い環境のテスト用)。
   runtimeScripts = null,
+  withAudioContext = false,
+  audioContextInitiallyRunning = true,
 } = {}) {
   const ops = [];
   const elements = [];
@@ -91,6 +93,7 @@ function createRuntimePage({
       this.muted = false;
       this.currentTime = 0;
       this.duration = 30;
+      this.networkState = 1;
       this.playbackRate = 1;
       this.error = null;
       this.volume = 1;
@@ -107,6 +110,7 @@ function createRuntimePage({
       this.error = null;
       ops.push(`src:${this._src}`);
       this.ended = false;
+      this.currentTime = 0;
       this.readyState = initiallyBuffered ? 4 : 0;
       this.buffered = initiallyBuffered
         ? { length: 1, start: () => 0, end: () => 30 }
@@ -118,6 +122,7 @@ function createRuntimePage({
       ops.push("removeSrc");
       this._src = "";
       this.currentSrc = "";
+      this.currentTime = 0;
     }
     pause() {
       ops.push("pause");
@@ -182,7 +187,55 @@ function createRuntimePage({
     maxTouchPoints: 0,
     userActivation: { isActive: false },
   };
+  if (withAudioContext) {
+    navigatorStub.userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile Safari/604.1";
+    navigatorStub.platform = "iPhone";
+    navigatorStub.maxTouchPoints = 5;
+  }
   if (mediaSessionStub) navigatorStub.mediaSession = mediaSessionStub;
+
+  const audioContexts = [];
+  class TestAudioNode {
+    connect(destination) { this.destination = destination; return destination; }
+    disconnect() { this.destination = null; }
+  }
+  class TestAudioContext extends EventTarget {
+    constructor() {
+      super();
+      this.state = audioContextInitiallyRunning ? "running" : "suspended";
+      this.destination = new TestAudioNode();
+      this.resumeCalls = 0;
+      this.closeCalls = 0;
+      audioContexts.push(this);
+    }
+    createMediaElementSource(audio) {
+      const source = new TestAudioNode();
+      source.context = this;
+      source.audio = audio;
+      audio.sourceNode = source;
+      return source;
+    }
+    createGain() {
+      const gain = new TestAudioNode();
+      gain.gain = { value: 1 };
+      gain.context = this;
+      return gain;
+    }
+    resume() {
+      this.resumeCalls += 1;
+      if (this.state !== "running") {
+        this.state = "running";
+        queueMicrotask(() => this.dispatchEvent(new Event("statechange")));
+      }
+      return Promise.resolve();
+    }
+    close() {
+      this.closeCalls += 1;
+      this.state = "closed";
+      return Promise.resolve();
+    }
+  }
+  if (withAudioContext) windowTarget.AudioContext = TestAudioContext;
 
   class MediaMetadataStub {
     constructor(init) { Object.assign(this, init); }
@@ -196,6 +249,7 @@ function createRuntimePage({
 
   const sandbox = vm.createContext({
     Audio: TestAudio,
+    AudioContext: withAudioContext ? TestAudioContext : undefined,
     URL,
     Event,
     setTimeout: fakeSetTimeout,
@@ -238,10 +292,11 @@ function createRuntimePage({
     elements,
     timers,
     diagnostics,
-    audio: elements[0],
+    get audio() { return engine.audio; },
     documentTarget,
     windowTarget,
     mediaSessionStub,
+    audioContexts,
     setHidden(value) {
       documentHidden = Boolean(value);
       documentTarget.dispatchEvent(new Event("visibilitychange"));
@@ -263,6 +318,18 @@ function createRuntimePage({
 
 function eventNames(diagnostics) {
   return diagnostics.map((entry) => entry.event);
+}
+
+function pendingTimer(page, ms) {
+  return page.timers.find((timer) => !timer.cleared && (ms === undefined || timer.ms === ms));
+}
+
+async function fireTimer(page, ms) {
+  const timer = pendingTimer(page, ms);
+  assert.ok(timer, `expected an active ${ms}ms timer`);
+  timer.cleared = true;
+  timer.fn();
+  await flush();
 }
 
 test("constructor defaults, state machine payload, on unsubscribe and off", async () => {
@@ -296,7 +363,7 @@ test("constructor defaults, state machine payload, on unsubscribe and off", asyn
   assert.equal(queueEvents.length, 0, "off must remove the listener");
 });
 
-test("ended advance consumes a prefetched source synchronously without pause, await, or timer", async () => {
+test("ended advance hands off to a preloaded standby element without reloading the ended element", async () => {
   const resolved = new Map([
     [2, { urls: ["blob:prefetched-next", "/fallback/track-2"], sizes: [100, 200], cachedUrl: "blob:prefetched-next", cachedFormat: "opus" }],
   ]);
@@ -308,64 +375,79 @@ test("ended advance consumes a prefetched source synchronously without pause, aw
     audioSourceSelection: async () => { apiCalls += 1; return { urls: ["/api-track"], sizes: [] }; },
     getCachedAudioSource: async () => { idbCalls += 1; return null; },
   });
-  const { engine, audio } = page;
+  const { engine } = page;
+  const firstAudio = engine.audio;
   engine.loadQueue(makeTracks(3));
   engine.play();
   await flush();
   assert.equal(engine.state, "playing");
+  assert.equal(engine.audio, firstAudio, "the current track remains on its original element");
+  assert.ok(engine._standby && engine._standby.audio !== firstAudio, "the next track is prepared on a separate audio element");
+  const standbyAudio = engine._standby.audio;
+  assert.equal(standbyAudio.src, "blob:prefetched-next");
 
   page.ops.length = 0;
   apiCalls = 0;
   idbCalls = 0;
   const timerCount = page.timers.length;
-  audio.end();
+  firstAudio.end();
 
   assert.equal(engine.index, 1, "advance happens in the ended event's synchronous turn");
-  assert.equal(audio.src, "blob:prefetched-next");
-  assert.deepEqual(page.ops, ["end", "src:blob:prefetched-next", "load", "play"], "critical path swaps src, re-arms the media element with load(), then calls play without pause or timer");
+  assert.equal(engine.audio, standbyAudio);
+  assert.equal(engine.audio.src, "blob:prefetched-next");
+  assert.ok(page.ops.includes("end"));
+  assert.ok(page.ops.includes("play"), "the already prepared standby element starts playing");
+  assert.ok(!page.ops.includes("src:blob:prefetched-next"), "the ended element is never reloaded with the next track");
+  assert.equal(firstAudio.src, "/audio/track-3.wav", "the ended element is recycled only for the following standby, never for the already prepared next track");
   assert.equal(apiCalls, 0, "no playability API await in the critical path");
   assert.equal(idbCalls, 0, "no IndexedDB await in the critical path");
   assert.equal(page.timers.length, timerCount, "no deadline timer is needed for the synchronous switch");
-  assert.deepEqual(prefetchManager.takeResolvedCalls.at(-1), 2);
+  assert.ok(prefetchManager.takeResolvedCalls.includes(2), "the next track body was claimed before the transition");
   assert.ok(prefetchManager.scheduleCalls.at(-1).length > 0, "multi-track prefetch is scheduled after play");
   assert.ok(eventNames(page.diagnostics).includes("prefetch_hit"));
+  assert.ok(eventNames(page.diagnostics).includes("audio_element_switch"));
   assert.ok(eventNames(page.diagnostics).includes("auto_advance"));
 
   await flush();
   assert.equal(engine.state, "playing");
 });
 
-test("hidden ended advance uses the synchronous fallback when nothing was prefetched", async () => {
+test("hidden ended advance plays the preloaded network standby without waiting for the API", async () => {
   let fallbackCalls = 0;
   let apiCalls = 0;
   const page = createRuntimePage({
     audioSourceSelection: async () => { apiCalls += 1; return { urls: ["/async-never-critical"], sizes: [] }; },
     audioSourceCandidates: (track) => { fallbackCalls += 1; return [`/sync/${track.file_hash}`]; },
   });
-  const { engine, audio } = page;
+  const { engine } = page;
+  const firstAudio = engine.audio;
   engine.loadQueue(makeTracks(2));
   engine.play();
   await flush();
+  assert.ok(fallbackCalls >= 1, "sync fallback candidates prepared the next track while visible");
   page.setHidden(true);
 
   page.ops.length = 0;
   apiCalls = 0;
   fallbackCalls = 0;
-  audio.end();
+  firstAudio.end();
 
   assert.equal(engine.index, 1);
-  assert.equal(audio.src, "/sync/track-2.wav");
-  assert.equal(fallbackCalls, 1);
+  assert.notEqual(engine.audio, firstAudio);
+  assert.equal(engine.audio.src, "/sync/track-2.wav");
+  assert.equal(fallbackCalls, 0, "promotion itself does not need to resolve a fallback");
   assert.equal(apiCalls, 0, "hidden critical path must not wait for the API");
   assert.ok(!page.ops.includes("pause"));
+  assert.ok(page.ops.includes("play"));
   assert.ok(eventNames(page.diagnostics).includes("fallback_sync"));
 });
 
-test("hidden manual next/prev/playQueueIndex switch synchronously and reload the media element", async () => {
+test("hidden manual next uses the standby and prev/playQueueIndex switch synchronously without awaiting", async () => {
   const page = createRuntimePage({
     audioSourceCandidates: (track) => [`/sync/${track.file_hash}`],
   });
-  const { engine, audio } = page;
+  const { engine } = page;
+  const firstAudio = engine.audio;
   engine.loadQueue(makeTracks(3));
   engine.play();
   await flush();
@@ -374,25 +456,33 @@ test("hidden manual next/prev/playQueueIndex switch synchronously and reload the
   page.ops.length = 0;
   assert.equal(engine.next(), true);
   assert.equal(engine.index, 1);
-  assert.equal(audio.src, "/sync/track-2.wav");
-  assert.deepEqual(page.ops, ["src:/sync/track-2.wav", "load", "play"]);
+  assert.notEqual(engine.audio, firstAudio);
+  assert.equal(engine.audio.src, "/sync/track-2.wav");
+  assert.ok(page.ops.includes("play"));
+  assert.ok(!page.ops.includes("src:/sync/track-2.wav"), "the prepared track is not reloaded on the active element");
+  const secondAudio = engine.audio;
 
   page.ops.length = 0;
   assert.equal(engine.prev(), true);
   assert.equal(engine.index, 0);
-  assert.equal(audio.src, "/sync/track-1.wav");
-  assert.deepEqual(page.ops, ["src:/sync/track-1.wav", "load", "play"]);
+  assert.equal(engine.audio.src, "/sync/track-1.wav");
+  assert.ok(page.ops.includes("src:/sync/track-1.wav"));
+  assert.ok(page.ops.includes("load"));
+  assert.ok(page.ops.includes("play") || page.ops.includes("end"));
 
   page.ops.length = 0;
   assert.equal(engine.playQueueIndex(2), true);
   assert.equal(engine.index, 2);
-  assert.equal(audio.src, "/sync/track-3.wav");
-  assert.deepEqual(page.ops, ["src:/sync/track-3.wav", "load", "play"]);
+  assert.equal(engine.audio.src, "/sync/track-3.wav");
+  assert.ok(page.ops.includes("src:/sync/track-3.wav"));
+  assert.ok(page.ops.includes("load"));
+  assert.ok(page.ops.includes("play"));
+  assert.ok(secondAudio === engine.audio || firstAudio === engine.audio, "only the two pooled elements are used");
 });
 
 test("five tracks advance autonomously in order and the final track ends the queue", async () => {
   const page = createRuntimePage();
-  const { engine, audio } = page;
+  const { engine } = page;
   const queueEnds = [];
   engine.on("queueend", (entry) => queueEnds.push(entry));
   engine.loadQueue(makeTracks(5));
@@ -401,12 +491,12 @@ test("five tracks advance autonomously in order and the final track ends the que
 
   const expected = [0, 1, 2, 3, 4];
   for (let round = 0; round < 4; round += 1) {
-    audio.end();
+    engine.audio.end();
     assert.equal(engine.index, expected[round + 1], `advanced to index ${expected[round + 1]}`);
     assert.equal(engine.current().id, round + 2);
   }
   assert.equal(queueEnds.length, 0);
-  audio.end();
+  engine.audio.end();
   assert.equal(engine.state, "ended");
   assert.equal(queueEnds.length, 1);
 });
@@ -518,11 +608,11 @@ test("bounded consecutive error guard stops a repeating queue and emits queueerr
   engine.play();
   await flush();
 
-  audio.emitError();
+  engine.audio.emitError();
   // Advance happens on microtask; trigger second error before the broken track can ever fire "playing".
   await Promise.resolve();
   assert.equal(engine.index, 1, "first failed track is skipped");
-  audio.emitError();
+  engine.audio.emitError();
   await flush(2);
 
   assert.equal(queueErrors.length, 1, "second consecutive failure exhausts Math.min(queue.length, 5)");
@@ -530,7 +620,7 @@ test("bounded consecutive error guard stops a repeating queue and emits queueerr
   assert.equal(engine.playRequested, false);
   assert.equal(queueErrors[0].consecutiveErrors, 2);
   const indexAfterError = engine.index;
-  audio.emitError();
+  engine.audio.emitError();
   await flush();
   assert.equal(engine.index, indexAfterError, "the guard prevents an endless error loop");
 });
@@ -653,16 +743,16 @@ test("cached Blob URL ownership is released when playback leaves the prefetched 
     prefetchManager,
     releaseCachedAudioSource: (url) => released.push(url),
   });
-  const { engine, audio } = page;
+  const { engine } = page;
   engine.loadQueue(makeTracks(3));
   engine.play();
   await flush();
 
-  audio.end();
-  assert.equal(audio.src, "blob:cached-two");
+  engine.audio.end();
+  assert.equal(engine.audio.src, "blob:cached-two");
   assert.ok(!released.includes("blob:cached-two"), "active Blob URL remains valid");
 
-  audio.end();
+  engine.audio.end();
   assert.ok(released.includes("blob:cached-two"), "leaving the track releases the owned Blob URL");
 });
 
@@ -801,4 +891,455 @@ test("the runtime engine works unchanged when the PlayerQueueSnapshot global is 
   page.windowTarget.dispatchEvent(new Event("pagehide"));
   page.setHidden(true);
   assert.equal(storageData.size, 0, "nothing is written without the snapshot module");
+});
+
+test("hidden next-track pause recovers from the media event and verifies real progress", async () => {
+  const page = createRuntimePage({ mediaSession: true });
+  const controller = page.createMediaSessionController();
+  const { engine } = page;
+  engine.loadQueue(makeTracks(4));
+  engine.play();
+  await flush();
+  page.setHidden(true);
+
+  const firstAudio = engine.audio;
+  firstAudio.end();
+  await flush();
+  const nextAudio = engine.audio;
+  assert.notEqual(nextAudio, firstAudio);
+  assert.equal(engine.index, 1);
+  assert.equal(engine.state, "playing");
+  assert.equal(page.mediaSessionStub.playbackState, "playing");
+
+  page.ops.length = 0;
+  // The browser plays a fraction of the next track and pauses it while locked.
+  nextAudio.currentTime = 0.02;
+  nextAudio.paused = true;
+  nextAudio.dispatchEvent(new Event("pause"));
+  assert.equal(engine.state, "interrupted", "the pause is recorded as an interruption, not a user pause");
+
+  await flush();
+  assert.equal(engine.audio, nextAudio, "recovery keeps the same media element");
+  assert.equal(engine.state, "playing", "the pause event alone drives the first retry without waiting for a timer or unlock");
+  assert.equal(nextAudio.paused, false);
+  assert.ok(page.ops.includes("play"));
+  const attempt = page.diagnostics.find((entry) => entry.event === "playback_recovery_attempt");
+  assert.ok(attempt);
+  assert.equal(attempt.fields.detail.reason, "paused_before_progress");
+  assert.equal(attempt.fields.detail.attempt, 1);
+
+  nextAudio.currentTime = 1.2;
+  nextAudio.dispatchEvent(new Event("timeupdate"));
+  await flush();
+  await fireTimer(page, 1500);
+  assert.equal(engine._playbackGuard, null, "a progressing track disarms the startup watchdog");
+  assert.ok(eventNames(page.diagnostics).includes("playback_verified"));
+  assert.equal(page.mediaSessionStub.playbackState, "playing");
+  controller.dispose();
+});
+
+test("background recovery is bounded to three attempts and stops scheduling timers", async () => {
+  const page = createRuntimePage();
+  const { engine } = page;
+  engine.loadQueue(makeTracks(3));
+  engine.play();
+  await flush();
+  page.setHidden(true);
+  engine.audio.end();
+  await flush();
+  const active = engine.audio;
+  assert.equal(engine.state, "playing");
+
+  page.rejectNextPlays(10);
+  page.ops.length = 0;
+  active.currentTime = 0.01;
+  active.paused = true;
+  active.dispatchEvent(new Event("pause"));
+  await flush();
+  assert.equal(engine.state, "interrupted");
+  const rejection = page.diagnostics.find((entry) => entry.event === "audio_play_reject");
+  assert.ok(rejection);
+  assert.equal(rejection.fields.detail.errorName, "NotAllowedError");
+  assert.equal(rejection.fields.playRequested, true);
+  assert.equal(rejection.fields.detail.media.paused, true);
+  assert.equal(page.diagnostics.filter((entry) => entry.event === "playback_recovery_attempt").length, 1);
+  assert.ok(pendingTimer(page, 200), "a rejected first retry backs off with a timer");
+
+  await fireTimer(page, 200);
+  assert.equal(page.diagnostics.filter((entry) => entry.event === "playback_recovery_attempt").length, 2);
+  assert.ok(pendingTimer(page, 600));
+
+  await fireTimer(page, 600);
+  const attempts = page.diagnostics.filter((entry) => entry.event === "playback_recovery_attempt");
+  assert.equal(attempts.length, 3);
+  assert.deepEqual(attempts.map((entry) => entry.fields.detail.attempt), [1, 2, 3]);
+  assert.equal(page.diagnostics.filter((entry) => entry.event === "playback_recovery_exhausted").length, 1);
+  assert.equal(engine.state, "interrupted");
+  assert.equal(page.timerCount(), 0, "exhausting the budget leaves neither retry nor guard timers behind");
+  const playCount = page.ops.filter((op) => op === "play").length;
+  await flush();
+  assert.equal(page.ops.filter((op) => op === "play").length, playCount, "no retry runs after exhaustion");
+});
+
+test("manual pause while hidden never schedules playback recovery", async () => {
+  const page = createRuntimePage();
+  const { engine } = page;
+  engine.loadQueue(makeTracks(3));
+  engine.play();
+  await flush();
+  page.setHidden(true);
+  page.ops.length = 0;
+
+  engine.pause();
+  await flush();
+  assert.equal(engine.userPaused, true);
+  assert.equal(engine.playRequested, false);
+  assert.equal(engine.state, "paused");
+  assert.equal(page.timerCount(), 0, "pausing clears the pending playback guard");
+  for (const timer of page.timers.filter((entry) => !entry.cleared)) {
+    timer.cleared = true;
+    timer.fn();
+  }
+  await flush();
+  assert.ok(!page.ops.includes("play"), "manual pause is never retried");
+  assert.ok(!eventNames(page.diagnostics).includes("playback_recovery_attempt"));
+  page.setHidden(false);
+  page.setHidden(true);
+  await flush();
+  assert.ok(!page.ops.includes("play"), "visibility changes do not override manual pause");
+});
+
+test("external audio-focus pause after stable playback is not retried or resumed on unlock", async () => {
+  const page = createRuntimePage({ mediaSession: true });
+  const controller = page.createMediaSessionController();
+  const { engine } = page;
+  engine.loadQueue(makeTracks(3));
+  engine.play();
+  await flush();
+  page.setHidden(true);
+  const active = engine.audio;
+  active.currentTime = 5;
+  active.dispatchEvent(new Event("timeupdate"));
+  await flush();
+  await fireTimer(page, 1500);
+  assert.equal(engine._playbackGuard, null);
+
+  page.ops.length = 0;
+  // Simulate a call or another app taking audio focus: the browser pauses the element.
+  active.currentTime = 5.2;
+  active.paused = true;
+  active.dispatchEvent(new Event("pause"));
+  await flush();
+  assert.equal(engine.state, "interrupted");
+  assert.equal(engine.userPaused, false, "the interruption is not mislabelled as a manual pause");
+  assert.equal(engine._externalInterruption, true);
+  assert.equal(page.mediaSessionStub.playbackState, "paused");
+  assert.ok(!eventNames(page.diagnostics).includes("playback_recovery_attempt"));
+  assert.ok(!page.ops.includes("play"));
+
+  page.setHidden(false);
+  await flush();
+  assert.equal(engine.state, "interrupted");
+  assert.ok(!page.ops.includes("play"), "unlocking does not restart playback after an external interruption");
+
+  engine.play();
+  await flush();
+  assert.equal(engine._externalInterruption, false, "an explicit user play clears the interruption");
+  assert.equal(engine.state, "playing");
+  assert.equal(page.mediaSessionStub.playbackState, "playing");
+  controller.dispose();
+});
+
+test("MediaSession never publishes paused during a natural track handoff", async () => {
+  const page = createRuntimePage({ mediaSession: true });
+  const { engine } = page;
+  const states = [];
+  let playbackState = "none";
+  Object.defineProperty(page.mediaSessionStub, "playbackState", {
+    configurable: true,
+    get() { return playbackState; },
+    set(value) { playbackState = value; states.push(value); },
+  });
+  const controller = page.createMediaSessionController();
+  engine.loadQueue(makeTracks(12));
+  engine.play();
+  await flush();
+  page.setHidden(true);
+  states.length = 0;
+
+  for (let round = 0; round < 11; round += 1) {
+    engine.audio.end();
+    assert.equal(states.includes("paused"), false, `track ${round + 1} -> ${round + 2} never signals paused`);
+    assert.equal(page.mediaSessionStub.playbackState, "playing");
+  }
+  await flush();
+  assert.equal(engine.index, 11);
+  assert.equal(engine.current().id, 12);
+  assert.equal(engine.state, "playing", "twelve tracks continue without visibility or manual play");
+  assert.equal(page.mediaSessionStub.metadata.title, "Track 12");
+  assert.equal(states.includes("paused"), false);
+  assert.equal(states.filter((state) => state === "playing").length, 0, "the already-playing state is not rewritten");
+  controller.dispose();
+});
+
+test("standby upgrades from the network fallback to the prefetched body before handoff", async () => {
+  const prefetchManager = makePrefetchManager({
+    fallback: (entry) => ({ urls: [`/fallback/${entry.track.file_hash}`], sizes: [200], fromPlayabilityCache: false }),
+  });
+  let bodyReady = false;
+  prefetchManager.peek = (entry) => entry.track.id === 2
+    ? { state: bodyReady ? "ready" : "pending", url: bodyReady ? "blob:upgraded-next" : null }
+    : null;
+  prefetchManager.takeResolved = function takeResolved(entry) {
+    this.takeResolvedCalls.push(entry.track.id);
+    if (entry.track.id !== 2 || !bodyReady) return null;
+    return {
+      urls: ["blob:upgraded-next", "/fallback/track-2.wav"],
+      sizes: [100, 200],
+      cachedUrl: "blob:upgraded-next",
+      cachedFormat: "opus",
+      fromPrefetch: true,
+      fromPlayabilityCache: false,
+      audioBodyReady: true,
+    };
+  };
+  const page = createRuntimePage({ prefetchManager });
+  const { engine } = page;
+  engine.loadQueue(makeTracks(3));
+  engine.play();
+  await flush();
+  const firstAudio = engine.audio;
+  const standby = engine._standby;
+  assert.ok(standby);
+  assert.equal(standby.audio.src, "/fallback/track-2.wav", "a pending blob does not block preloading the network fallback");
+  assert.equal(standby.audioBodyReady, false);
+  assert.ok(!prefetchManager.takeResolvedCalls.includes(2), "pending prefetch ownership is not revoked");
+
+  bodyReady = true;
+  firstAudio.currentTime = 0.4;
+  firstAudio.dispatchEvent(new Event("timeupdate"));
+  await flush();
+  assert.equal(standby.audio.src, "blob:upgraded-next", "the standby is upgraded in place once the body is ready");
+  assert.equal(standby.audioBodyReady, true);
+  assert.ok(eventNames(page.diagnostics).includes("standby_body_ready"));
+  assert.ok(eventNames(page.diagnostics).includes("prefetch_hit"));
+
+  page.setHidden(true);
+  page.ops.length = 0;
+  firstAudio.end();
+  assert.equal(engine.audio, standby.audio);
+  assert.equal(engine.audio.src, "blob:upgraded-next");
+  assert.ok(page.ops.includes("play"));
+  assert.ok(!page.ops.includes("src:blob:upgraded-next"), "the body-prefetched standby is not reloaded at the track boundary");
+});
+
+test("hidden WebAudio interruption resumes its AudioContext and explicit play recovers after external focus loss", async () => {
+  const page = createRuntimePage({
+    withAudioContext: true,
+    audioContextInitiallyRunning: true,
+    engineOptions: { outputMode: "webaudio" },
+  });
+  const { engine } = page;
+  assert.equal(engine.effectiveOutputMode, "webaudio");
+  engine.loadQueue(makeTracks(2));
+  engine.play();
+  await flush();
+  const context = page.audioContexts[0];
+  assert.equal(context.state, "running");
+  const active = engine.audio;
+  page.setHidden(true);
+
+  context.state = "interrupted";
+  context.dispatchEvent(new Event("statechange"));
+  await flush();
+  const scheduled = page.diagnostics.find((entry) => entry.event === "playback_recovery_scheduled");
+  assert.ok(scheduled);
+  assert.equal(scheduled.fields.detail.reason, "audio_context_interrupted");
+  assert.equal(page.diagnostics.filter((entry) => entry.event === "playback_recovery_attempt").length, 0,
+    "the first context retry is deferred so a simultaneous external pause can cancel it");
+  await fireTimer(page, 150);
+  assert.equal(context.state, "running");
+  assert.ok(context.resumeCalls >= 1);
+  assert.equal(engine.state, "playing");
+  assert.ok(page.diagnostics.some((entry) => entry.event === "playback_recovery_attempt"));
+
+  // Verify the startup guard before simulating an external call interruption.
+  active.currentTime = 3;
+  active.dispatchEvent(new Event("timeupdate"));
+  await flush();
+  await fireTimer(page, 1500);
+  assert.equal(engine._playbackGuard, null);
+  const resumesBefore = context.resumeCalls;
+  context.state = "interrupted";
+  context.dispatchEvent(new Event("statechange"));
+  active.currentTime = 3.1;
+  active.paused = true;
+  active.dispatchEvent(new Event("pause"));
+  await flush();
+  assert.equal(engine._externalInterruption, true);
+  assert.equal(pendingTimer(page, 150), undefined, "the external pause cancels the context recovery timer");
+  assert.equal(context.resumeCalls, resumesBefore, "audio is not resumed during the external interruption");
+
+  page.setHidden(false);
+  await flush();
+  assert.equal(context.resumeCalls, resumesBefore, "unlock alone does not resume an external interruption");
+  engine.play();
+  await flush();
+  assert.equal(context.state, "running");
+  assert.ok(context.resumeCalls > resumesBefore);
+  assert.equal(engine.state, "playing");
+});
+
+test("a natural-end pause event is ignored before it can pause Media Session", async () => {
+  const page = createRuntimePage({ mediaSession: true });
+  const controller = page.createMediaSessionController();
+  const { engine } = page;
+  const playbackStates = [];
+  let playbackState = page.mediaSessionStub.playbackState;
+  Object.defineProperty(page.mediaSessionStub, "playbackState", {
+    configurable: true,
+    get() { return playbackState; },
+    set(value) { playbackState = value; playbackStates.push(value); },
+  });
+  engine.loadQueue(makeTracks(2));
+  engine.play();
+  await flush();
+  const playStates = [];
+  engine.on("playstate", (playing) => playStates.push(playing));
+  playbackStates.length = 0;
+
+  const endedAudio = engine.audio;
+  endedAudio.ended = true;
+  endedAudio.paused = true;
+  endedAudio.dispatchEvent(new Event("pause"));
+  assert.deepEqual(playStates, [], "the ended element's pause is not a user pause notification");
+  assert.equal(engine.state, "playing");
+  assert.equal(page.mediaSessionStub.playbackState, "playing");
+
+  endedAudio.dispatchEvent(new Event("ended"));
+  assert.equal(engine.index, 1);
+  assert.notEqual(engine.audio, endedAudio);
+  assert.equal(playbackStates.includes("paused"), false, "Media Session stays playing across the handoff");
+  assert.equal(page.mediaSessionStub.playbackState, "playing");
+  await flush();
+  assert.equal(engine.state, "playing");
+  controller.dispose();
+});
+
+test("startup watchdog rejects a stale early position tick and schedules recovery", async () => {
+  const page = createRuntimePage();
+  const { engine } = page;
+  engine.loadQueue(makeTracks(3));
+  engine.play();
+  await flush();
+  page.setHidden(true);
+  engine.audio.end();
+  await flush();
+  const active = engine.audio;
+  assert.equal(engine.state, "playing");
+  active.currentTime = 0.2;
+  active.dispatchEvent(new Event("timeupdate"));
+  await flush();
+  // Simulate the background timer firing long after the position stopped moving.
+  engine._playbackGuard.lastProgressAt = Date.now() - 2_000;
+  page.ops.length = 0;
+  await fireTimer(page, 1500);
+  assert.ok(eventNames(page.diagnostics).includes("playback_verify_failed"));
+  assert.ok(eventNames(page.diagnostics).includes("playback_recovery_attempt"));
+  assert.ok(page.ops.includes("play"), "frozen playback is retried even without a pause event");
+});
+
+test("hidden shuffle plus queue repeat hands off preloaded standbys for more than ten tracks", async () => {
+  const page = createRuntimePage();
+  const { engine } = page;
+  engine.loadQueue(makeTracks(12));
+  engine.play();
+  await flush();
+  engine.setShuffle(true);
+  engine.setRepeatMode("queue");
+  page.setHidden(true);
+  const seen = new Set([engine.current().id]);
+  for (let round = 0; round < 15; round += 1) {
+    const expected = engine._peekNextIndex();
+    const endedAudio = engine.audio;
+    page.ops.length = 0;
+    endedAudio.end();
+    assert.equal(engine.index, expected, `handoff ${round + 1} follows playOrder`);
+    assert.notEqual(engine.audio, endedAudio, "each automatic transition uses the preloaded standby");
+    assert.ok(page.ops.includes("play"));
+    assert.ok(!page.ops.includes(`src:${engine.audio.src}`), "the promoted element is played without reloading its source");
+    seen.add(engine.current().id);
+  }
+  assert.equal(seen.size, 12, "all twelve tracks play across the shuffle cycle and its repeat");
+  await flush();
+  assert.equal(engine.state, "playing");
+});
+
+test("handoff diagnostics record media snapshot, source kind, visibility and Media Session state", async () => {
+  const page = createRuntimePage({ mediaSession: true });
+  const controller = page.createMediaSessionController();
+  const { engine } = page;
+  engine.loadQueue(makeTracks(2));
+  engine.play();
+  await flush();
+  page.setHidden(true);
+  const active = engine.audio;
+  page.ops.length = 0;
+  active.end();
+  await flush();
+
+  const switchDiag = page.diagnostics.find((entry) => entry.event === "audio_element_switch");
+  assert.ok(switchDiag);
+  assert.equal(switchDiag.fields.reason, "ended");
+  assert.equal(switchDiag.fields.detail.before.ended, true);
+  assert.equal(switchDiag.fields.detail.before.paused, true);
+  assert.equal(switchDiag.fields.detail.before.mediaSessionPlaybackState, "playing");
+  assert.equal(switchDiag.fields.detail.after.visibilityState, "hidden");
+  assert.equal(switchDiag.fields.detail.after.mediaSessionPlaybackState, "playing");
+  assert.equal(switchDiag.fields.detail.after.sourceKind, "network");
+  assert.ok(Array.isArray(switchDiag.fields.detail.after.buffered));
+  assert.equal(typeof switchDiag.fields.detail.after.readyState, "number");
+  assert.equal(typeof switchDiag.fields.detail.after.networkState, "number");
+
+  const advanceDiag = page.diagnostics.filter((entry) => entry.event === "auto_advance").at(-1);
+  assert.ok(advanceDiag);
+  assert.equal(advanceDiag.fields.elementSwitched, true);
+  assert.equal(advanceDiag.fields.audioBodyReady, false);
+  assert.equal(advanceDiag.fields.metadataPrefetched, false);
+
+  const requestDiag = page.diagnostics.filter((entry) => entry.event === "audio_play_request").at(-1);
+  assert.ok(requestDiag);
+  assert.equal(requestDiag.fields.playRequested, true);
+  assert.equal(requestDiag.fields.detail.userPaused, false);
+  assert.equal(requestDiag.fields.detail.media.visibilityState, "hidden");
+  assert.equal(requestDiag.fields.detail.reason, "ended");
+  controller.dispose();
+});
+
+test("a pause arriving while a hidden buffering recovery is pending keeps that recovery alive", async () => {
+  const page = createRuntimePage();
+  const { engine } = page;
+  engine.loadQueue(makeTracks(3));
+  engine.play();
+  await flush();
+  page.setHidden(true);
+  engine.audio.end();
+  await flush();
+  const active = engine.audio;
+  assert.equal(engine.state, "playing");
+  active.currentTime = 0.01;
+  active.dispatchEvent(new Event("waiting"));
+  await flush();
+  assert.equal(engine.state, "interrupted");
+  assert.ok(pendingTimer(page, 200), "waiting schedules a delayed retry");
+  page.ops.length = 0;
+
+  active.paused = true;
+  active.dispatchEvent(new Event("pause"));
+  await flush();
+  assert.equal(engine._externalInterruption, false, "a pause during an already pending recovery is not treated as external focus loss");
+  assert.ok(pendingTimer(page, 200), "the pending recovery is not cancelled");
+  await fireTimer(page, 200);
+  assert.equal(engine.state, "playing");
+  assert.ok(page.ops.includes("play"));
 });
