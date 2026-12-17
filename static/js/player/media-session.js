@@ -434,8 +434,25 @@ class MediaSessionController {
         }
     }
 
+    // 曲の自然終了から次曲の再生開始までの間、エンジンは resolving / loading /
+    // transitioning / buffering を通過する。この間に実メディア要素が一時的に
+    // paused でも、再生要求が維持されている限り paused を通知してはならない。
+    // OS / ブラウザへ「停止した」と伝わり、ロック画面上の次曲再生を中断させる
+    // おそれがあるため、継続中の再生セッションとして playing を維持する。
+    _isEngineStartingOrBuffering() {
+        const engine = this.engine;
+        try {
+            if (!engine || engine.userPaused === true || engine.playRequested === false) return false;
+            const state = typeof engine.state === "string" ? engine.state : "";
+            return ["transitioning", "resolving", "loading", "buffering"].includes(state);
+        } catch {
+            return false;
+        }
+    }
+
     _computePlaybackState() {
         if (!this._currentEngineTrack()) return "none";
+        if (this._isEngineStartingOrBuffering()) return "playing";
         return this._isEnginePlaying() ? "playing" : "paused";
     }
 
@@ -449,6 +466,9 @@ class MediaSessionController {
     }
 
     _onPlayState(playing) {
+        // 曲間の移行・読み込み中に古い pause 由来の false が届いても、
+        // 継続中の再生セッションを paused に落とさない。
+        if (!playing && this._isEngineStartingOrBuffering()) return;
         // 曲が無ければ none。生成時の sync より前でも最後に届いた playstate を優先する。
         const state = !this._currentEngineTrack() ? "none" : (playing ? "playing" : "paused");
         this._setPlaybackState(state);

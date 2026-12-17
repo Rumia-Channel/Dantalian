@@ -750,6 +750,49 @@ test("resolveSyncFallback returns candidates without waiting", async () => {
   manager.dispose();
 });
 
+test("isBodyReady and takeResolved distinguish metadata-only playability from a fetched audio body", async () => {
+  const neverFinishes = new Promise(() => {});
+  const page = createPage({ audioBody: () => neverFinishes });
+  await page.loadPolicy();
+  const [entry] = entriesOf(1);
+  const manager = page.createManager();
+  manager.schedule([entry]);
+  await flush();
+
+  const pending = manager.peek(entry);
+  assert.ok(pending);
+  assert.equal(pending.state, "pending");
+  assert.equal(manager.isBodyReady(entry), false);
+  const metadata = manager.resolveSyncFallback(entry);
+  assert.equal(metadata.fromPlayabilityCache, true, "the lightweight playability metadata is already resolved");
+  assert.ok(metadata.urls.length > 0);
+  const resolved = manager.takeResolved(entry);
+  assert.ok(resolved);
+  assert.equal(resolved.cachedUrl, null, "network fallback URLs are not a prefetched body");
+  assert.equal(resolved.audioBodyReady, false);
+  assert.equal(resolved.fromPlayabilityCache, true);
+  assert.equal(manager.isBodyReady(entry), false);
+  manager.dispose();
+});
+
+test("isBodyReady and takeResolved report a cached audio body as ready", async () => {
+  const page = createPage();
+  await page.loadPolicy();
+  const [entry] = entriesOf(1);
+  await page.writeCachedRecord(entry.track.file_hash, "opus");
+  const manager = page.createManager();
+  manager.schedule([entry]);
+  await flush(25);
+
+  assert.equal(manager.isBodyReady(entry), true);
+  const resolved = manager.takeResolved(entry);
+  assert.ok(resolved.cachedUrl);
+  assert.equal(resolved.audioBodyReady, true);
+  assert.equal(manager.isBodyReady(entry), false, "the body is handed out exactly once");
+  assert.equal(page.audioBodyRequests().length, 0, "IndexedDB hits need no network body request");
+  manager.dispose();
+});
+
 test("take/peek/invalidate use logical entry identity, not track identity", async () => {
   const page = createPage();
   await page.loadPolicy();

@@ -170,6 +170,7 @@ class AudioPrefetchManager {
             cachedFormat: cachedReady ? cachedReady.format : null,
             fromPlayabilityCache: sync.fromPlayabilityCache,
             fromPrefetch: Boolean(cachedReady || sync.fromPlayabilityCache),
+            audioBodyReady: Boolean(cachedReady),
         };
     }
 
@@ -177,6 +178,13 @@ class AudioPrefetchManager {
         const key = audioPrefetchEntryKey(entry);
         if (!key) return null;
         return this._blobs.get(key) || null;
+    }
+
+    // 音声本体の Blob URL が取得完了しているか。再生可否メタデータだけの
+    // 準備完了 (playability cache) とは明確に区別する。
+    isBodyReady(entry) {
+        const prepared = this.peek(entry);
+        return Boolean(prepared && prepared.state === "ready" && prepared.url);
     }
 
     // 非同期解決を待てない場面 (画面ロック中等) 向けの同期フォールバック候補。
