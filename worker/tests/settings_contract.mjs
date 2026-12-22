@@ -35,6 +35,28 @@ test("Worker settings keep data saver configuration available", async () => {
   assert.equal(response.body["media_sync.enabled"], undefined);
 });
 
+test("Worker settings persist narou.browser_epub and expose it on the connection", async () => {
+  try {
+    const saved = await request("PUT", "/api/settings", {
+      "narou.browser_epub": "true",
+      "narou.url": "https://narou.example.com",
+    });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.body["narou.browser_epub"], "true");
+    const connection = await request("GET", "/api/narou/connection");
+    assert.equal(connection.status, 200);
+    assert.equal(connection.body.browser_epub, true);
+    const invalid = await request("PUT", "/api/settings", { "narou.browser_epub": "on" });
+    assert.equal(invalid.status, 400);
+    const disabled = await request("PUT", "/api/settings", { "narou.browser_epub": "false" });
+    assert.equal(disabled.status, 200);
+    assert.equal(disabled.body["narou.browser_epub"], "false");
+    assert.equal((await request("GET", "/api/narou/connection")).body.browser_epub, false);
+  } finally {
+    await request("PUT", "/api/settings", { "narou.browser_epub": "false", "narou.url": "" });
+  }
+});
+
 test("Worker settings reject native-only configuration", async () => {
   for (const key of ["upload.audio_max_mb", "backup.enabled", "media_sync.enabled"]) {
     const response = await request("PUT", "/api/settings", { [key]: "true" });

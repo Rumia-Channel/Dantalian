@@ -41,6 +41,9 @@
             }
             return {
                 key, revision, revisionTime, url: resource.href, credentials: "include",
+                novelId: id,
+                connection: current.connection || null,
+                browserEpub: !current.offline && current.connection?.browser_epub === true,
                 async unchanged() {
                     const latest = await window.narouClient.loadNovel(id);
                     return window.narouClient.bookKey(id, latest.connection) === key && latest.novel.last_update === revision;
@@ -59,7 +62,22 @@
         return { key: `epub:${hash}`, revision: hash, revisionTime: null, url: resource.href, credentials: "same-origin" };
     }
 
-    async function download(descriptor) {
+    let conversionLoadPromise = null;
+
+    function loadNarouConversion() {
+        if (window.narouEpubConversion?.convert) return Promise.resolve(window.narouEpubConversion);
+        if (conversionLoadPromise) return conversionLoadPromise;
+        conversionLoadPromise = new Promise(resolve => {
+            const script = document.createElement("script");
+            script.src = `/js/narou-epub-conversion.js?v=${encodeURIComponent(state.version || "")}`;
+            script.onload = () => resolve(window.narouEpubConversion?.convert ? window.narouEpubConversion : null);
+            script.onerror = () => { conversionLoadPromise = null; resolve(null); };
+            document.head.appendChild(script);
+        });
+        return conversionLoadPromise;
+    }
+
+    async function downloadOrdinary(descriptor) {
         const response = await fetch(descriptor.url, {
             credentials: descriptor.credentials, cache: "no-store", referrerPolicy: "no-referrer",
         });
@@ -69,6 +87,28 @@
             throw error;
         }
         return response.blob();
+    }
+
+    async function download(descriptor) {
+        if (descriptor.browserEpub === true && descriptor.connection && descriptor.novelId != null) {
+            try {
+                const conversion = await loadNarouConversion();
+                if (conversion?.convert) {
+                    const result = await conversion.convert({
+                        novelId: descriptor.novelId, connection: descriptor.connection, browserEpub: true,
+                        expectedRevision: descriptor.revision, hostVersion: state.version, assetVersion: state.version,
+                    });
+                    if (result?.blob) return { blob: result.blob, usedBrowser: true };
+                }
+            } catch (error) {
+                if (error?.authRequired) {
+                    try { error.connection = descriptor.connection; } catch {}
+                    throw error;
+                }
+                if (error?.name === "AbortError") throw error;
+            }
+        }
+        return { blob: await downloadOrdinary(descriptor), usedBrowser: false };
     }
 
     state.consume = async function consume(parse) {
@@ -87,9 +127,21 @@
                 return;
             }
             state.cacheStatus = "miss";
-            const blob = await download(descriptor);
-            const isEpub = await parse(blob);
-            if (!isEpub) return;
+            const downloaded = await download(descriptor);
+            let blob = downloaded.blob;
+            let isEpub = false;
+            let parseError = null;
+            try { isEpub = await parse(blob); } catch (error) { parseError = error; }
+            if (!isEpub) {
+                if (!downloaded.usedBrowser) {
+                    if (parseError) throw parseError;
+                    return;
+                }
+                state.warning = "ブラウザ変換した EPUB を読み込めなかったため、通常の EPUB 取得に切り替えました。";
+                blob = await downloadOrdinary(descriptor);
+                isEpub = await parse(blob);
+                if (!isEpub) return;
+            }
             if (descriptor.unchanged) {
                 try {
                     if (!await descriptor.unchanged()) {
