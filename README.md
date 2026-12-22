@@ -20,7 +20,7 @@
 - **一覧・検索**: 全体一覧（`/`）、本専用一覧（`/books/`）、音楽・音声一覧（`/music/`）、アーティスト一覧（`/authors/`）。タイトル・著者・シリーズ・大シリーズによる絞り込み・並び替えに対応。
 
 ### 電子書籍リーダー（Bibi）
-- **[Bibi 2.3.6](https://github.com/Rumia-Channel/bibi)** をスタンドアロン構成で統合し、EPUB に加えて **PDF** および **画像 ZIP**（自然順・サブフォルダ対応）を閲覧できます。
+- **[Bibi 2.4.5](https://github.com/Rumia-Channel/bibi)** をスタンドアロン構成で統合し、EPUB に加えて **PDF** および **画像 ZIP**（自然順・サブフォルダ対応）を閲覧できます。
 - 1 冊の書籍に対して複数の電子書籍ファイルを添付・個別ダウンロード・削除でき、シリーズ間の前後巻ナビゲーションにも対応しています。
 - ブラウザ内 **ローカル EPUB キャッシュ（IndexedDB）** と、PDF / 画像 ZIP 用のデフォルト読み方向設定（右読み／左読み）を管理画面から設定できます。
 - **Web 小説（narou.rs）連携**: サーバーに書誌・EPUB を保存せず、利用者のブラウザから narou.rs へ直接アクセスして通常一覧に統合表示・閲覧できます。
@@ -158,7 +158,7 @@ cargo test --manifest-path worker/Cargo.toml
 
 | ドキュメント | 内容 |
 | --- | --- |
-| [`docs/BIBI_INTEGRATION.md`](docs/BIBI_INTEGRATION.md) | Bibi 2.3.6 のビルド・取り込み手順、プリセット、CSP、`Bibi.API`、シリーズナビゲーション仕様 |
+| [`docs/BIBI_INTEGRATION.md`](docs/BIBI_INTEGRATION.md) | Bibi 2.4.5 のビルド・取り込み手順、プリセット、CSP、`Bibi.API`、シリーズナビゲーション仕様 |
 | [`docs/EXTERNAL_APIS.md`](docs/EXTERNAL_APIS.md) | NDL サーチ・Web NDL Authorities・Open Library・Amazon・DLsite・narou.rs の連携仕様とレート制御 |
 | [`docs/TECHNICAL_REFERENCE.md`](docs/TECHNICAL_REFERENCE.md) | Native / Worker 比較、アップロード上限・presigned multipart、S3 同期、省データ再生、API 更新契約、回帰テスト |
 | [`docs/MIGRATION_RUNBOOK.md`](docs/MIGRATION_RUNBOOK.md) | `dantalian_migrate` を使った Native (SQLite) → Worker (D1 + Wasabi) 移行手順書 |
