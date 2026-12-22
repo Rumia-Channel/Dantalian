@@ -25,7 +25,7 @@ test("different API isolates preserve explicit ISBN alternatives and serialize b
     assert.equal(failed.status, 502, JSON.stringify(failed.body));
     assert.equal(fixture.maximumActive, 1, "NDL response bodies from different API isolates must not overlap");
     assert.equal(fixture.events.filter(event => event.kind === "authority").length, 2, "Two unresolved names per book need one batch, not two requests");
-    assert.equal(fixture.events.filter(event => event.kind === "open_library").length, 0, "Neither NDL hits nor NDL failures should invoke the fallback");
+    assert.equal(fixture.events.filter(event => event.kind === "open_library").length, 1, "An NDL failure must try Open Library even when the fallback has no record");
     const events = fixture.events.toSorted((a, b) => a.started - b.started);
     const idle = events.slice(1).map((event, index) => event.started - events[index].finished);
     assert.ok(idle.every(ms => ms >= 1900), `Idle gaps: ${JSON.stringify(idle)}`);
@@ -60,11 +60,53 @@ test("a stalled NDL response body times out without keeping the shared coordinat
   try {
     const stalled = await fixture.register(0, "9780000000019");
     assert.equal(stalled.status, 502, JSON.stringify(stalled.body));
+    assert.equal(fixture.events.filter(event => event.kind === "open_library").length, 1, "A timed-out NDL lookup must also try the fallback");
     const next = await fixture.register(1, "9780000000033");
     assert.equal(next.status, 201, JSON.stringify(next.body));
     assert.equal(next.body.book.title, "After timeout");
     assert.equal(fixture.maximumActive, 1);
     assert.equal(fixture.events[0].cancelled, true, "A timed-out body must close its upstream HTTP connection");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("an NDL HTTP 502 falls back to Open Library and registers the fallback metadata", { timeout: 45000 }, async () => {
+  const fixture = await createNdlFixture();
+  try {
+    const result = await fixture.register(0, "9780306406157");
+    assert.equal(result.status, 201, JSON.stringify(result.body));
+    assert.equal(result.body.source, "open_library");
+    assert.equal(result.body.book.title, "Fallback After NDL Failure");
+    assert.equal(result.body.book.publisher, "Fallback Publisher");
+    assert.equal(result.body.book.publish_date, "2020-NN-NN");
+    assert.equal(result.body.book.ndl_url, null);
+    assert.equal(result.body.book.jpno, null);
+    assert.equal(result.body.book.authors[0].name, "Fallback Author");
+    assert.equal(result.body.book.authors[0].ndl_id, null);
+    const ndl = fixture.events.filter(event => event.kind === "sru");
+    assert.deepEqual(ndl.map(event => event.isbn), ["9780306406157", "0306406152"]);
+    assert.deepEqual(ndl.map(event => event.status), [502, 502]);
+    assert.equal(fixture.events.filter(event => event.kind === "open_library").length, 1);
+    assert.equal(fixture.events.filter(event => event.kind === "authority").length, 0);
+    assert.equal(fixture.maximumActive, 1);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("when NDL and the Open Library fallback both fail, the registration error includes both causes", { timeout: 45000 }, async () => {
+  const fixture = await createNdlFixture();
+  try {
+    const result = await fixture.register(0, "9780306406164");
+    assert.equal(result.status, 502, JSON.stringify(result.body));
+    assert.match(result.body.error, /NDL request failed: HTTP 502/);
+    assert.match(result.body.error, /Open Library fallback failed/);
+    assert.match(result.body.error, /rate limited|HTTP 429/);
+    const ndl = fixture.events.filter(event => event.kind === "sru");
+    assert.deepEqual(ndl.map(event => event.isbn), ["9780306406164", "0306406160"]);
+    assert.equal(fixture.events.filter(event => event.kind === "open_library").length, 1);
+    assert.equal(fixture.maximumActive, 1);
   } finally {
     await fixture.close();
   }

@@ -52,13 +52,19 @@ export async function createNdlFixture() {
         stalled = true;
       } else if (terms.includes("9780000000033")) {
         xml = book("After timeout", true);
+      } else if (terms.includes("9780306406157") || terms.includes("0306406152")) {
+        status = 502;
+        xml = "bad gateway";
+      } else if (terms.includes("9780306406164") || terms.includes("0306406160")) {
+        status = 502;
+        xml = "bad gateway";
       }
     } else if (event.kind === "open_library") {
       assert.equal(url.pathname, "/search.json");
       const query = url.searchParams.get("q");
-      if (query.includes("9780140328721") && url.searchParams.get("fields").split(",").includes("key")) {
+      if ((query.includes("9780140328721") || query.includes("9780306406157")) && url.searchParams.get("fields").split(",").includes("key")) {
         xml = openLibrary;
-      } else if (query.includes("9790000000015")) {
+      } else if (query.includes("9790000000015") || query.includes("9780306406164")) {
         status = 429;
         xml = "rate limited";
       } else if (query.includes("9790000000022")) {
@@ -77,6 +83,7 @@ export async function createNdlFixture() {
         { slot: { type: "typed-literal", value: "0" }, id: { type: "uri", value: "http://id.ndl.go.jp/auth/entity/00046801" } },
       ] } });
     }
+    event.status = status;
     response.writeHead(status, { "content-type": event.kind === "sru" ? "application/xml" : "application/json" });
     const split = Math.floor(xml.length / 2);
     response.write(xml.slice(0, split));

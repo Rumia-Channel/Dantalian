@@ -36,15 +36,20 @@ ISBN 登録時に書誌情報を取得する第一候補です。
 
 ---
 
-## 3. Open Library Search API（NDL 未検出時のフォールバック）
+## 3. Open Library Search API（NDL 未検出・取得失敗時のフォールバック）
 
 - **エンドポイント**: `https://openlibrary.org/search.json`（[Search API](https://openlibrary.org/dev/docs/api/search) / [利用ガイド](https://openlibrary.org/developers/api) / [ライセンス](https://openlibrary.org/developers/licensing)）
-- **切り替え条件**: NDL で ISBN-10 / ISBN-13 の**両方**が未検出（0 件または SRU 診断 `info:srw/diagnostic/1/1`「Record does not exist」）の場合のみ使用します。通信失敗・タイムアウト等を「未登録」と誤認してフォールバックしません。
+- **切り替え条件**: NDL で ISBN-10 / ISBN-13 の**両方**を検索した結果、未検出（0 件または SRU 診断 `info:srw/diagnostic/1/1`「Record does not exist」）の場合、または取得に失敗（HTTP 5xx・タイムアウト・通信失敗・不正な応答など）した場合に使用します。NDL の失敗を「未登録」と扱わず、Open Library の結果で登録を継続します。
 - **検索と版の照合**: `isbn:(...)` で最大 5 作品を取得し、親作品全体ではなく入力／変換済み ISBN に一致する `editions.docs` のタイトル・出版社・刊行日を採用します（著者名は作品の `author_name` を使用）。Open Library の Covers API は呼び出しません。
 - **登録ソースと日付**: 新規登録時の `source` は `"open_library"`。JPNO・NDL URL・NDL 典拠 ID は未設定とし、説明・表紙の Amazon 補完は維持します。日付は `YYYY-MM-DD` / `YYYY-MM-NN` / `YYYY-NN-NN` 形式へ正規化します。
+- **失敗時の扱い**:
+  - NDL が失敗し、Open Library で書誌を取得できた場合は `source: "open_library"` として登録します。
+  - NDL が失敗し、Open Library でも該当書誌が見つからない場合は未登録（404）とせず、NDL の取得エラーを返します。
+  - NDL と Open Library の両方が失敗した場合は、両方のエラー内容を含むエラーを返します。
+  - NDL が未検出で Open Library だけが失敗した場合は、従来どおり Open Library のエラーを返します。
 - **識別・利用条件**:
   - `User-Agent` に Dantalian のバージョンとプロジェクト URL を付与します。環境変数 `OPEN_LIBRARY_CONTACT` を設定すると同ヘッダーに公開連絡先を追加します。
-  - 利用者の ISBN 登録操作時のみ呼び出し、登録済み ISBN は DB キャッシュを再利用します。HTTP 429 / 5xx や不正 JSON はエラーとして返します（自動リトライや IPv4 切替は行いません）。
+  - 利用者の ISBN 登録操作時のみ呼び出し、登録済み ISBN は DB キャッシュを再利用します。Open Library 自体の HTTP 429 / 5xx や不正 JSON はエラーとして返します（Open Library への自動リトライや IPv4 切替は行いません）。
 
 ---
 

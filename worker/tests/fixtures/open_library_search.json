@@ -1,5 +1,5 @@
 {
-  "numFound": 1,
+  "numFound": 2,
   "docs": [
     {
       "key": "/works/OL45804W",
@@ -15,6 +15,22 @@
             "publisher": ["Puffin"],
             "publish_date": ["October 1, 1988"],
             "isbn": ["9780140328721"]
+          }
+        ]
+      }
+    },
+    {
+      "key": "/works/OL45805W",
+      "title": "Fallback work title",
+      "author_name": ["Fallback Author"],
+      "editions": {
+        "docs": [
+          {
+            "key": "/books/OL7353618M",
+            "title": "Fallback After NDL Failure",
+            "publisher": ["Fallback Publisher"],
+            "publish_date": ["2020"],
+            "isbn": ["9780306406157"]
           }
         ]
       }

@@ -19,7 +19,7 @@ registerForm.addEventListener("submit", async (e) => {
     registerBtn.disabled = true;
     const stopProgress = startRegisterProgress(
         registerStatus,
-        "NDL検索（未検出時はOpen Library）→ Amazonで紙版確認 → 表紙取得 → 保存",
+        "NDL検索（未検出・取得失敗時はOpen Library）→ Amazonで紙版確認 → 表紙取得 → 保存",
     );
     try {
         const res = await fetch("/api/books", {
