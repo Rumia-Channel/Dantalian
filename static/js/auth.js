@@ -21,6 +21,24 @@
         }
     }
 
+    function hasAuthCookie() {
+        try {
+            return String(document.cookie || "").split(";").some(function (part) {
+                var pair = part.trim();
+                return pair.indexOf("dantalian_api_token=") === 0 &&
+                    pair.length > "dantalian_api_token=".length;
+            });
+        } catch {
+            return false;
+        }
+    }
+
+    function notifyAuthCleared() {
+        if (typeof CustomEvent === "function" && typeof window.dispatchEvent === "function") {
+            try { window.dispatchEvent(new CustomEvent("dantalian:auth-cleared")); } catch {}
+        }
+    }
+
     function setAuthCookie(token) {
         if (!token) return;
         try {
@@ -32,13 +50,17 @@
     }
 
     function setAuthToken(token) {
+        var previousToken = getAuthToken();
+        var hadCookie = hasAuthCookie();
         try {
             sessionStorage.setItem(AUTH_STORAGE_KEY, token);
         } catch {}
         setAuthCookie(token);
         updateAuthButton();
-        if (typeof CustomEvent === "function" && typeof window.dispatchEvent === "function") {
-            try { window.dispatchEvent(new CustomEvent("dantalian:auth-cleared")); } catch {}
+        // 資格情報を置き換えたときだけ、以前の資格情報で取得したデータを破棄する。
+        // 未認証状態からの初回ログインでは進行中の取得を無効化しない。
+        if ((previousToken || hadCookie) && previousToken !== token) {
+            notifyAuthCleared();
         }
     }
 
@@ -47,6 +69,7 @@
     }
 
     function clearAuthToken() {
+        var hadCredential = Boolean(getAuthToken()) || hasAuthCookie();
         try {
             sessionStorage.removeItem(AUTH_STORAGE_KEY);
         } catch {}
@@ -56,8 +79,8 @@
             document.cookie = cookie;
         } catch {}
         updateAuthButton();
-        if (typeof CustomEvent === "function" && typeof window.dispatchEvent === "function") {
-            try { window.dispatchEvent(new CustomEvent("dantalian:auth-cleared")); } catch {}
+        if (hadCredential) {
+            notifyAuthCleared();
         }
     }
 
@@ -71,9 +94,6 @@
         if (authSettings) authSettings.classList.toggle("hidden", !required);
         if (!required) clearAuthToken();
         updateAuthButton();
-        if (typeof CustomEvent === "function" && typeof window.dispatchEvent === "function") {
-            try { window.dispatchEvent(new CustomEvent("dantalian:auth-cleared")); } catch {}
-        }
     }
 
     function readCachedAuthRequirement() {

@@ -162,6 +162,7 @@ export async function mount(root, context) {
     }
 
     let catalogueReady = false;
+    let loadGeneration = 0;
     const renderLoadError = () => {
         const bookGrid = document.getElementById("book-grid");
         const bookCount = document.getElementById("book-count");
@@ -189,10 +190,15 @@ export async function mount(root, context) {
         : ["series", "grandSeries", "storageLocations", "labels", "cds", "books"];
     const loadCatalogue = async ({ force = false } = {}) => {
         if (!scope.isActive()) return false;
+        const generation = ++loadGeneration;
         const results = await Promise.allSettled(
             keys.map((key) => services.library.get(key, { force, signal: scope.signal })),
         );
         if (!scope.isActive()) return false;
+        // 無効化・再読み込みで後から始まった取得がある場合、古い取得の成否で
+        // 最新の表示を上書きしない（新しい取得が描画した後に古い失敗で
+        // 一覧をエラー表示へ戻すのを防ぐ）。
+        if (generation !== loadGeneration) return false;
 
         const allOk = results.every((res) => res.status === "fulfilled");
         catalogueReady = allOk;
