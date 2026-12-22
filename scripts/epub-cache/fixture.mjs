@@ -93,6 +93,7 @@ export async function startCacheFixture(port = 0) {
     async function loadEngine() {
         if (engineCache) return engineCache;
         const dirs = [process.env.NAROU_EPUB_ARTIFACTS,
+            path.join(project, 'scripts', 'epub-cache', 'fixtures', 'epub-wasm'),
             path.join(project, '..', 'narou.rs', 'target', 'epub-artifacts'),
             path.join(project, '..', 'narou.rs', 'worker_entry', 'public', 'assets', 'epub-wasm')].filter(Boolean);
         for (const dir of dirs) {

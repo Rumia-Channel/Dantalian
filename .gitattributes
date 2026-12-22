@@ -6,3 +6,5 @@ static/js/reader-preferences*.js text eol=lf
 static/js/narou-epub-conversion*.js text eol=lf
 # Must remain byte-identical to narou.rs's epub_wasm.js (loader_sha256).
 static/js/vendor/narou-epub-wasm.js -text
+scripts/epub-cache/fixtures/epub-wasm/*.wasm binary
+scripts/epub-cache/fixtures/epub-wasm/manifest.json text eol=lf

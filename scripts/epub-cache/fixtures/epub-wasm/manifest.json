@@ -1,0 +1,15 @@
+{
+  "schema_version": 2,
+  "abi_version": 1,
+  "build_id": "bc9c8c4fd05f04c32ceee9b51389dc255e27622f1f176769a7297fc0c3ad78f2",
+  "files": {
+    "epub_wasm.js": {
+      "sha256": "a9464388a7c1190e314eb0de5f50954f16c933af86fcd75e713e5331ed415b0e",
+      "size": 19994
+    },
+    "epub_wasm_bg.wasm": {
+      "sha256": "bd99fcc86ae7d6d606517e5659c8e91ec339d22e46d99b8ca55176f0975f5e8d",
+      "size": 7267844
+    }
+  }
+}
