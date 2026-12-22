@@ -11,6 +11,7 @@ const ALLOWED_SETTING_KEYS: &[&str] = &[
     "narou.url",
     "narou.tags",
     "narou.use_favorites",
+    "narou.browser_epub",
     "discogs_token",
     "musicbrainz_contact",
     "upload.cover_max_mb",
@@ -101,11 +102,11 @@ fn validate(key: &str, value: &str) -> std::result::Result<(), AppError> {
         "narou.tags" => {
             dantalian::narou::parse_tags(value).map_err(AppError::Validation)?;
         }
-        "narou.use_favorites" => {
+        "narou.use_favorites" | "narou.browser_epub" => {
             if !matches!(value, "true" | "false") {
-                return Err(AppError::Validation(
-                    "narou.use_favorites は true または false で指定してください".into(),
-                ));
+                return Err(AppError::Validation(format!(
+                    "{key} は true または false で指定してください"
+                )));
             }
         }
         "audio.data_saver.enabled" => {

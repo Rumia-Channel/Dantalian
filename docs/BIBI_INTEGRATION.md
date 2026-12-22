@@ -6,8 +6,8 @@ Dantalian における電子書籍リーダー [Bibi](https://github.com/Rumia-C
 
 ## 1. 対象バージョンと役割分担
 
-- **Bibi バージョン**: **2.3.8**（リポジトリ・commit・`bun.lock` / `LICENSE` の SHA-256・`sourceDateEpoch`・Node/Bun バージョンの正本は [`bibi.lock.json`](../bibi.lock.json)）
-- **連携 API**: `schemaVersion: 1` の位置 API およびホスト限定シリーズ間ナビゲーション API（[Bibi 日本語仕様書](https://github.com/Rumia-Channel/bibi/blob/v2.3.8/HOST_SERIES_NAVIGATION_ja.md)）
+- **Bibi バージョン**: **2.4.5**（リポジトリ・commit・`bun.lock` / `LICENSE` の SHA-256・`sourceDateEpoch`・Node/Bun バージョンの正本は [`bibi.lock.json`](../bibi.lock.json)）
+- **連携 API**: `schemaVersion: 1` の位置 API およびホスト限定シリーズ間ナビゲーション API（[Bibi 日本語仕様書](https://github.com/Rumia-Channel/bibi/blob/v2.4.5/HOST_SERIES_NAVIGATION_ja.md)）
 - **対応フォーマット**: EPUB・PDF・画像 ZIP（PNG / JPEG / GIF / WebP / AVIF / BMP を自然順・サブフォルダ順で描画）
 
 | コンポーネント | 責務 |
@@ -27,7 +27,7 @@ Dantalian における電子書籍リーダー [Bibi](https://github.com/Rumia-C
 # 1. 固定リファレンスをクリーンに取得・ビルド
 git clone --config core.autocrlf=false https://github.com/Rumia-Channel/bibi.git .tmp/bibi-source
 cd .tmp/bibi-source
-git checkout --detach v2.3.8
+git checkout --detach v2.4.5
 bun install --frozen-lockfile
 bun test
 bun run build
@@ -52,7 +52,7 @@ node scripts/import_bibi.mjs --verify
   - ホスト専用エントリページ `dantalian.html`（キャッシュ・読書設定・narou 拡張を読み込み、preset `dantalian` を固定）
 - **CI パイプライン**: [`.github/workflows/build.yml`](../.github/workflows/build.yml) の `bibi` ジョブが成果物（`bibi-reader`）を 1 度だけビルドし、Native / Worker の各ジョブが同一成果物を検証して組み込みます。
 - **Linux 環境での縦書きフォント**: 縦書き漢字の送りが崩れないよう、Linux ブラウザ検証時は `fonts-noto-cjk` 等を導入します（`scripts/install_ci_fonts.mjs`）。
-- **WebKit の検証環境**: Bibi 2.3.8 の `test:browser` は iPad PWA 回帰を WebKit で実行します。Chromium だけでなく WebKit と OS 依存パッケージもインストールします。
+- **WebKit の検証環境**: Bibi 2.4.5 の `test:browser` は iPad PWA 回帰を WebKit で実行します。Chromium だけでなく WebKit と OS 依存パッケージもインストールします。
 
 ### `bibi.lock.json` 更新時の注意
 
@@ -99,8 +99,13 @@ git -C .tmp/bibi-source cat-file blob HEAD:LICENSE | sha256sum
 
 ### Web 小説（narou.rs）の直接取得
 
-- narou.rs の作品は `/reader/?narou=<id>` から起動し、Dantalian の `/api/narou/novels/{id}/epub` が設定済み narou.rs の `/api/read/v1/novels/{id}/epub` へ `302` リダイレクトします。
+- narou.rs の作品は `/reader/?narou=<id>` から起動し、通常は Dantalian の `/api/narou/novels/{id}/epub` が設定済み narou.rs の `/api/read/v1/novels/{id}/epub` へ `302` リダイレクトします。
 - ホストプリセットはこの同一 Origin・非負整数 ID の宛先に限り `request-with-credentials: true` を有効化し、利用者の既存ログイン Cookie で直接取得します。Range 非対応サーバーが `200` で EPUB 全体を返した場合もそのまま端末内で展開し、二重取得しません。
+- 管理画面「設定 → Web 小説（narou.rs）」の `narou.browser_epub`（サーバー保存、既定 OFF）が有効で、narou.rs が対応する GPL 版 Worker の場合、キャッシュミス時は先にブラウザ内 EPUB 変換を試みます。
+  - [`static/js/narou-epub-conversion.js`](../static/js/narou-epub-conversion.js) が plan 取得・wasm キャッシュ・Dedicated Worker 制御・フォールバックを担当し、[`narou-epub-conversion-worker.js`](../static/js/narou-epub-conversion-worker.js) がローカルの [`vendor/narou-epub-wasm.js`](../static/js/vendor/narou-epub-wasm.js) ローダーと narou.rs から SHA-256 検証した wasm を実行します。
+  - キャッシュ済み `novel.txt` は必須ではなく、未変換・独自 EPUB 順・仮想小説も plan の生 TOC/本文/設定を使ってブラウザ内で本文変換〜EPUB 構築まで行います。S3 へ直接 presigned GET し、Dantalian サーバーは plan/本文/EPUB をプロキシしません。
+  - 自動フォールバックするのは未対応 plan・エンジン/ハッシュ不一致・CORS/ネットワーク・変換失敗・生成 EPUB の parse 失敗時で、従来の `/api/narou/novels/{id}/epub` を 1 回だけ取得します。plan の 401/403 はフォールバックせず既存の認証エラー導線へ渡します。
+  - ブラウザ変換には GPL-3.0-only の `epub_wasm` を使用します。配布物には `/licenses/narou-epub-wasm-LICENSE.md` と `/licenses/narou-epub-wasm-SOURCE.txt` を含めてください。
 
 ### 読書ページの音声ミニプレイヤー
 

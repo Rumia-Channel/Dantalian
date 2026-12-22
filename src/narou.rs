@@ -5,12 +5,14 @@ use std::collections::HashMap;
 pub const KEY_URL: &str = "narou.url";
 pub const KEY_TAGS: &str = "narou.tags";
 pub const KEY_FAVORITES: &str = "narou.use_favorites";
+pub const KEY_BROWSER_EPUB: &str = "narou.browser_epub";
 pub const READ_API_PATH: &str = "/api/read/v1";
 
 pub struct Config {
     pub url: String,
     pub tags: Vec<String>,
     pub use_favorites: bool,
+    pub browser_epub: bool,
 }
 
 impl Config {
@@ -26,6 +28,11 @@ impl Config {
                 .get(KEY_FAVORITES)
                 .map(String::as_str)
                 .unwrap_or("true")
+                == "true",
+            browser_epub: settings
+                .get(KEY_BROWSER_EPUB)
+                .map(String::as_str)
+                .unwrap_or("false")
                 == "true",
         })
     }
@@ -43,6 +50,7 @@ impl Config {
             api_base,
             tags: self.tags,
             use_favorites: self.use_favorites,
+            browser_epub: self.browser_epub,
         }
     }
 }
@@ -54,6 +62,24 @@ pub struct Connection {
     pub api_base: String,
     pub tags: Vec<String>,
     pub use_favorites: bool,
+    pub browser_epub: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Config, KEY_BROWSER_EPUB};
+    use std::collections::HashMap;
+
+    #[test]
+    fn browser_epub_defaults_off_and_is_exposed_on_connection() {
+        let config = Config::from_settings(&HashMap::new()).unwrap();
+        assert!(!config.browser_epub);
+        let connection = config.into_connection();
+        assert!(!connection.browser_epub);
+        let settings = HashMap::from([(KEY_BROWSER_EPUB.to_string(), "true".to_string())]);
+        let connection = Config::from_settings(&settings).unwrap().into_connection();
+        assert!(connection.browser_epub);
+    }
 }
 
 pub fn parse_tags(value: &str) -> Result<Vec<String>, String> {

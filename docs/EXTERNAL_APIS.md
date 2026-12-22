@@ -36,15 +36,20 @@ ISBN 登録時に書誌情報を取得する第一候補です。
 
 ---
 
-## 3. Open Library Search API（NDL 未検出時のフォールバック）
+## 3. Open Library Search API（NDL 未検出・取得失敗時のフォールバック）
 
 - **エンドポイント**: `https://openlibrary.org/search.json`（[Search API](https://openlibrary.org/dev/docs/api/search) / [利用ガイド](https://openlibrary.org/developers/api) / [ライセンス](https://openlibrary.org/developers/licensing)）
-- **切り替え条件**: NDL で ISBN-10 / ISBN-13 の**両方**が未検出（0 件または SRU 診断 `info:srw/diagnostic/1/1`「Record does not exist」）の場合のみ使用します。通信失敗・タイムアウト等を「未登録」と誤認してフォールバックしません。
+- **切り替え条件**: NDL で ISBN-10 / ISBN-13 の**両方**を検索した結果、未検出（0 件または SRU 診断 `info:srw/diagnostic/1/1`「Record does not exist」）の場合、または取得に失敗（HTTP 5xx・タイムアウト・通信失敗・不正な応答など）した場合に使用します。NDL の失敗を「未登録」と扱わず、Open Library の結果で登録を継続します。
 - **検索と版の照合**: `isbn:(...)` で最大 5 作品を取得し、親作品全体ではなく入力／変換済み ISBN に一致する `editions.docs` のタイトル・出版社・刊行日を採用します（著者名は作品の `author_name` を使用）。Open Library の Covers API は呼び出しません。
 - **登録ソースと日付**: 新規登録時の `source` は `"open_library"`。JPNO・NDL URL・NDL 典拠 ID は未設定とし、説明・表紙の Amazon 補完は維持します。日付は `YYYY-MM-DD` / `YYYY-MM-NN` / `YYYY-NN-NN` 形式へ正規化します。
+- **失敗時の扱い**:
+  - NDL が失敗し、Open Library で書誌を取得できた場合は `source: "open_library"` として登録します。
+  - NDL が失敗し、Open Library でも該当書誌が見つからない場合は未登録（404）とせず、NDL の取得エラーを返します。
+  - NDL と Open Library の両方が失敗した場合は、両方のエラー内容を含むエラーを返します。
+  - NDL が未検出で Open Library だけが失敗した場合は、従来どおり Open Library のエラーを返します。
 - **識別・利用条件**:
   - `User-Agent` に Dantalian のバージョンとプロジェクト URL を付与します。環境変数 `OPEN_LIBRARY_CONTACT` を設定すると同ヘッダーに公開連絡先を追加します。
-  - 利用者の ISBN 登録操作時のみ呼び出し、登録済み ISBN は DB キャッシュを再利用します。HTTP 429 / 5xx や不正 JSON はエラーとして返します（自動リトライや IPv4 切替は行いません）。
+  - 利用者の ISBN 登録操作時のみ呼び出し、登録済み ISBN は DB キャッシュを再利用します。Open Library 自体の HTTP 429 / 5xx や不正 JSON はエラーとして返します（Open Library への自動リトライや IPv4 切替は行いません）。
 
 ---
 
@@ -111,6 +116,7 @@ NDL / Open Library には表紙画像が含まれないため、商品ページ�
 | --- | --- | --- |
 | `narou.url` | ブラウザから到達できる narou.rs の HTTPS URL（Native ループバックのみ HTTP 可、パス接頭辞可） | 空（無効） |
 | `narou.use_favorites` | narou.rs のお気に入りタグを対象に含めるか | `true` |
+| `narou.browser_epub` | ブラウザ EPUB 変換を使うか（`true` / `false`）。Dantalian のサーバー側 DB の `settings` に保存され、`GET /api/narou/connection` の `browser_epub` でブラウザへ返る。Native / Worker 共通 | `false` |
 | `narou.tags` | 対象タグの条件の JSON 配列（UI では 1 行に 1 条件）。行どうしは OR、行の中の空白区切りは AND、`|` は OR、先頭の `-` は除外。空白を含むタグは `"..."` で囲む | `[]` |
 
 ### 動作・制約
@@ -118,7 +124,13 @@ NDL / Open Library には表紙画像が含まれないため、商品ページ�
 - **CORS 設定**: narou.rs 側の `external-api.allowed-origins` に Dantalian の Origin（スキーム・ホスト・ポート、パスなし）を登録しておく必要があります（`/api/read/v1` が credentialed CORS を返します）。
 - **同一サイト Cookie**: ローカル Native 同士を連携する場合は、両方 `127.0.0.1` または両方 `localhost` で開いてください。
 - **対象作品の絞り込み**: タグ条件は narou.rs 側のクエリ（`/api/read/v1/novels` の `tag` / `not_tag` パラメータ）で絞り込みます。条件行ごとに 1 クエリを発行し、作品 ID の和集合を表示します（全件取得は行いません）。`narou.use_favorites` のお気に入りタグは 1 タグ 1 条件の OR として追加されます。タグの照合は完全一致です。この絞り込みには繰り返し `tag` / `not_tag` を解釈できる narou.rs（0.6.14 以降相当）が必要で、古い narou.rs では `|` を含む候補や除外が効かず結果が空になります。表紙は空欄とし、著者名で通常書籍と同じグループに表示します。
+- **ブラウザ EPUB 変換**: `narou.browser_epub=true` かつ接続がオンラインのとき、キャッシュミスした作品の EPUB は利用者のブラウザ内で次のように生成されます。
+  - ブラウザが narou.rs の `{api_base}/novels/{id}/browser-epub/plan` を取得し、ローカルの `epub_wasm` ローダーと plan の `wasm_url` から取得・SHA-256 検証した wasm を Dedicated Worker で実行します。
+  - 本文セクション・挿絵は narou.rs が発行した短期限の presigned S3 GET URL から直接取得し、AozoraEpub3_Lite + 本文コンバーターで EPUB を組み立てます。キャッシュ済み `novel.txt` の有無や独自 EPUB 順・仮想小説かどうかでは制限されません。
+  - 認証エラー (401/403) は既存のエラー導線へ伝え、それ以外の未対応 plan・エンジン不一致・ネットワーク/CORS・変換失敗・生成物の読み込み失敗は従来の `/api/narou/novels/{id}/epub`（Worker EPUB）へ自動フォールバックします。キャッシュヒット時は plan/wasm/S3 を取得しません。
+  - 有効化には Dantalian の `narou.browser_epub` に加え、narou.rs 側の GPL 版 Worker に `epub_wasm` が含まれること、narou.rs Web UI「設定 → Global」の `convert.browser-epub` が有効（既定 ON）なこと、narou.rs の `external-api.allowed-origins` に Dantalian の Origin が含まれること、S3 バケット CORS が GET/HEAD を許可していることが必要です。
+  - ブラウザ変換には GPL-3.0-only の `epub_wasm`（AozoraEpub3_Lite）を使用します。ライセンス/ソース情報は `/licenses/narou-epub-wasm-LICENSE.md` / `/licenses/narou-epub-wasm-SOURCE.txt` を参照してください。
 - **エンドポイント**:
-  - `GET /api/narou/connection`: 設定済みの接続先 URL と対象タグのみ返します。
+  - `GET /api/narou/connection`: 設定済みの接続先 URL・対象タグ・お気に入り設定に加え、`browser_epub` (bool) を返します。
   - `GET|HEAD /api/narou/novels/{id}/epub`: 設定済み narou.rs の `/api/read/v1/novels/{id}/epub` へ `302` リダイレクトするのみで、本文を中継・保存しません。
 - **Worker デプロイの補足**: 同一 Cloudflare zone の Route 上にある narou.rs へ公開側 Worker / Access 経由で接続できるよう、`wrangler.toml` では `global_fetch_strictly_public` 互換フラグを有効にしています。

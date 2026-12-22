@@ -9,7 +9,7 @@
 ## 主な機能
 
 ### メディア登録・メタデータ自動取得
-- **書籍（ISBN / ISDN）**: 国立国会図書館サーチ（NDL Search SRU）から書誌情報・Web NDL Authorities から著者典拠 ID を取得。未検出時は Open Library にフォールバックし、Amazon.co.jp から表紙画像を補完します。バーコードリーダー向けの一括登録にも対応。
+- **書籍（ISBN / ISDN）**: 国立国会図書館サーチ（NDL Search SRU）から書誌情報・Web NDL Authorities から著者典拠 ID を取得。未検出・取得失敗時は Open Library にフォールバックし、Amazon.co.jp から表紙画像を補完します。バーコードリーダー向けの一括登録にも対応。
 - **CD / オーディオブック**: JAN / ISBN による MusicBrainz・Discogs・Amazon 照合と候補選択。トラック一覧・技術メタデータ・カバー画像を管理できます。
 - **DLsite 連携**: 作品 ID または作品 URL と種別（書籍 / CD / オーディオブック）を指定して、作品情報・表紙・声優・トラックリストを取り込みます（音声・試聴データは取得しません）。
 - **手動登録**: 識別子のない同人誌や私家版なども手動で登録・編集できます。
@@ -20,10 +20,10 @@
 - **一覧・検索**: 全体一覧（`/`）、本専用一覧（`/books/`）、音楽・音声一覧（`/music/`）、アーティスト一覧（`/authors/`）。タイトル・著者・シリーズ・大シリーズによる絞り込み・並び替えに対応。
 
 ### 電子書籍リーダー（Bibi）
-- **[Bibi 2.3.6](https://github.com/Rumia-Channel/bibi)** をスタンドアロン構成で統合し、EPUB に加えて **PDF** および **画像 ZIP**（自然順・サブフォルダ対応）を閲覧できます。
+- **[Bibi 2.4.5](https://github.com/Rumia-Channel/bibi)** をスタンドアロン構成で統合し、EPUB に加えて **PDF** および **画像 ZIP**（自然順・サブフォルダ対応）を閲覧できます。
 - 1 冊の書籍に対して複数の電子書籍ファイルを添付・個別ダウンロード・削除でき、シリーズ間の前後巻ナビゲーションにも対応しています。
 - ブラウザ内 **ローカル EPUB キャッシュ（IndexedDB）** と、PDF / 画像 ZIP 用のデフォルト読み方向設定（右読み／左読み）を管理画面から設定できます。
-- **Web 小説（narou.rs）連携**: サーバーに書誌・EPUB を保存せず、利用者のブラウザから narou.rs へ直接アクセスして通常一覧に統合表示・閲覧できます。
+- **Web 小説（narou.rs）連携**: サーバーに書誌・EPUB を保存せず、利用者のブラウザから narou.rs へ直接アクセスして通常一覧に統合表示・閲覧できます。管理画面の「設定 → Web 小説（narou.rs）」でブラウザ EPUB 変換を ON/OFF でき（サーバー側 DB に保存、既定 OFF）、有効時は GPL 版 `epub_wasm` を使ってブラウザ内で本文変換から EPUB 構築まで行います。未対応環境では従来の narou.rs EPUB に自動でフォールバックします。
 
 ### 音楽・オーディオブック再生
 - **プレイヤー & プレイリスト**: キュー再生、プレイリスト作成・並び替え、ブラウザ内オフライン音声キャッシュ、iOS / iPadOS を含む音量制御に対応。
@@ -158,7 +158,7 @@ cargo test --manifest-path worker/Cargo.toml
 
 | ドキュメント | 内容 |
 | --- | --- |
-| [`docs/BIBI_INTEGRATION.md`](docs/BIBI_INTEGRATION.md) | Bibi 2.3.6 のビルド・取り込み手順、プリセット、CSP、`Bibi.API`、シリーズナビゲーション仕様 |
+| [`docs/BIBI_INTEGRATION.md`](docs/BIBI_INTEGRATION.md) | Bibi 2.4.5 のビルド・取り込み手順、プリセット、CSP、`Bibi.API`、シリーズナビゲーション仕様 |
 | [`docs/EXTERNAL_APIS.md`](docs/EXTERNAL_APIS.md) | NDL サーチ・Web NDL Authorities・Open Library・Amazon・DLsite・narou.rs の連携仕様とレート制御 |
 | [`docs/TECHNICAL_REFERENCE.md`](docs/TECHNICAL_REFERENCE.md) | Native / Worker 比較、アップロード上限・presigned multipart、S3 同期、省データ再生、API 更新契約、回帰テスト |
 | [`docs/MIGRATION_RUNBOOK.md`](docs/MIGRATION_RUNBOOK.md) | `dantalian_migrate` を使った Native (SQLite) → Worker (D1 + Wasabi) 移行手順書 |

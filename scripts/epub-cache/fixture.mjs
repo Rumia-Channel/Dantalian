@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import { EventEmitter, once } from 'node:events';
@@ -42,13 +43,91 @@ async function epub(marker) {
     return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
+const fixtureSha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const CRC_TABLE = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n += 1) { let c = n; for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function fixtureCrc32(bytes) { let crc = 0xffffffff; for (const b of bytes) crc = CRC_TABLE[(crc ^ b) & 0xff] ^ (crc >>> 8); return (crc ^ 0xffffffff) >>> 0; }
+function browserSectionYaml() {
+    const q = (v) => JSON.stringify(v == null ? '' : String(v));
+    const lines = ['---', 'index: "1"', 'href: "1.html"', 'chapter: ""', 'subchapter: ""',
+        'subtitle: "ブラウザ変換第一話"', 'file_subtitle: "ブラウザ変換第一話"', 'subdate: "2026-01-01"', 'element:',
+        '  data_type: ""', '  introduction: ""', '  postscript: ""',
+        '  body: "これはブラウザ変換の本文です。\\n［＃挿絵（挿絵/0001.png）入る］\\n"'];
+    return Buffer.from(lines.join('\n') + '\n', 'utf8');
+}
+function browserFixtureSettings() {
+    return { id: 1, author: 'テスト著者', title: 'テスト小説', archive_path: '', replace_patterns: [],
+        enable_yokogaki: false, enable_inspect: false, enable_convert_num_to_kanji: true,
+        enable_kanji_num_with_units: true, enable_kanji_num_with_units_explicit: false,
+        kanji_num_with_units_lower_digit_zero: 3, enable_alphabet_force_zenkaku: false,
+        disable_alphabet_word_to_zenkaku: false, enable_half_indent_bracket: true,
+        enable_auto_indent: true, enable_force_indent: false, enable_auto_join_in_brackets: true,
+        enable_auto_join_line: true, enable_enchant_midashi: true, enable_author_comments: true,
+        enable_erase_introduction: false, enable_erase_postscript: false, enable_ruby: true,
+        enable_illust: true, enable_transform_fraction: false, enable_transform_date: false,
+        date_format: '%Y年%m月%d日', enable_convert_horizontal_ellipsis: true,
+        enable_convert_page_break: false, to_page_break_threshold: 10, enable_dakuten_font: false,
+        enable_display_end_of_book: true, enable_add_date_to_title: false,
+        title_date_format: '(%-m/%-d)', title_date_align: 'right', title_date_target: 'general_lastup',
+        enable_ruby_youon_to_big: false, enable_pack_blank_line: true, enable_kana_ni_to_kanji_ni: true,
+        enable_insert_word_separator: false, enable_insert_char_separator: false,
+        enable_strip_decoration_tag: false, enable_strip_title_prefix: false,
+        enable_add_end_to_title: false, enable_prolonged_sound_mark_to_dash: false,
+        cut_old_subtitles: 0, slice_size: 0, author_comment_style: 'css', novel_author: '',
+        novel_title: '', output_filename: '' };
+}
+function browserPlanInput(key, role, url, bytes) {
+    return { key, role, url, size: bytes.length, stored_size: bytes.length, encoding: 'none',
+        crc32: fixtureCrc32(bytes), sha256: fixtureSha256(bytes), expires_at: '2099-01-01T00:00:00Z' };
+}
 export async function startCacheFixture(port = 0) {
     const books = { a: await epub('Revision A: the complete original EPUB.'), b: await epub('Revision B: the updated EPUB replaces the original.') };
-    const state = { revision: '2026-01-01T00:00:00Z', edition: 'a', epubStatus: 200, metadataStatus: 200, sourceDownloads: 0, s3Downloads: 0, metadataReads: 0, settingsWrites: 0, delay: null };
+    const state = { revision: '2026-01-01T00:00:00Z', edition: 'a', epubStatus: 200, metadataStatus: 200, sourceDownloads: 0, s3Downloads: 0, metadataReads: 0, settingsWrites: 0, delay: null, browserEpub: false, browserPlanMode: 'source', planRequests: 0, wasmRequests: 0, inputRequests: 0 };
     state.cds = [];
     state.authors = [];
     state.catalogue = [];
     state.assetVersion = 'cache-fixture';
+    const browserSectionBytes = browserSectionYaml();
+    const browserPngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
+    const browserInputs = new Map([['section.yaml', browserSectionBytes], ['image.png', browserPngBytes]]);
+    let engineCache = null;
+    async function loadEngine() {
+        if (engineCache) return engineCache;
+        const dirs = [process.env.NAROU_EPUB_ARTIFACTS,
+            path.join(project, '..', 'narou.rs', 'target', 'epub-artifacts'),
+            path.join(project, '..', 'narou.rs', 'worker_entry', 'public', 'assets', 'epub-wasm')].filter(Boolean);
+        for (const dir of dirs) {
+            try {
+                const manifest = JSON.parse(await fs.readFile(path.join(dir, 'manifest.json'), 'utf8'));
+                const wasmBytes = await fs.readFile(path.join(dir, 'epub_wasm_bg.wasm'));
+                engineCache = { manifest, wasmBytes };
+                return engineCache;
+            } catch {}
+        }
+        return null;
+    }
+    function browserSourcePlan(engine, revision) {
+        const sectionKey = 'novels/test/book/本文/1 ブラウザ変換第一話.yaml';
+        const imageKey = 'novels/test/book/挿絵/0001.png';
+        const manifest = engine.manifest;
+        return {
+            schema_version: manifest.schema_version,
+            engine: { build_id: manifest.build_id, abi_version: manifest.abi_version, schema_version: manifest.schema_version,
+                manifest_url: sourceOrigin + '/assets/epub-wasm/manifest.json', loader_url: sourceOrigin + '/assets/epub-wasm/epub_wasm.js',
+                loader_sha256: manifest.files['epub_wasm.js'].sha256, wasm_url: sourceOrigin + '/engine/epub_wasm_bg.wasm',
+                wasm_sha256: manifest.files['epub_wasm_bg.wasm'].sha256 },
+            novel: { id: 1, revision, title: 'テスト小説', author: 'テスト著者', filename: 'テスト小説.epub' },
+            options: { title: 'テスト小説', author: 'テスト著者', vertical: true, cover_from_first_image: false, font_always: false, line_height: 1.8, rotate_image: null, image_compress: null },
+            illustration_index: null, stored_illustrations: ['挿絵/0001.png'], cover_image: null,
+            object_prefix: 'novels/test/book',
+            inputs: [browserPlanInput(sectionKey, 'section', sourceOrigin + '/browser-inputs/section.yaml', browserSectionBytes),
+                browserPlanInput(imageKey, 'illustration', sourceOrigin + '/browser-inputs/image.png', browserPngBytes)],
+            max_images: 512, url_ttl_seconds: 300, illustration_sources: {},
+            source: { record: { id: 1, author: 'テスト著者', title: 'テスト小説', file_title: 'テスト小説', toc_url: 'https://example.invalid/novel/', sitename: 'example', last_update: revision },
+                settings: browserFixtureSettings(),
+                toc: { title: 'テスト小説', author: 'テスト著者', toc_url: 'https://example.invalid/novel/', subtitles: [{ index: '1', href: '1.html', chapter: '', subchapter: '', subtitle: 'ブラウザ変換第一話', file_subtitle: 'ブラウザ変換第一話', subdate: '2026-01-01' }] },
+                sections: [{ input_key: sectionKey, override_headings: false }], virtual_members: [] },
+        };
+    }
     let wave;
     const sourceRequests = new EventEmitter();
     let hostOrigin, sourceOrigin;
@@ -62,7 +141,28 @@ export async function startCacheFixture(port = 0) {
             state.s3Downloads++;
             response.writeHead(200, { ...headers, 'Content-Type': 'application/epub+zip' }); response.end(books.a); return;
         }
+        if (url.pathname.startsWith('/browser-inputs/')) {
+            const bytes = browserInputs.get(decodeURIComponent(url.pathname.slice('/browser-inputs/'.length)));
+            if (!bytes) { json(response, { error: 'not_found' }, 404, headers); return; }
+            state.inputRequests++;
+            response.writeHead(200, { ...headers, 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Credentials': 'false', 'Content-Type': 'application/octet-stream' }); response.end(bytes); return;
+        }
+        if (url.pathname === '/engine/epub_wasm_bg.wasm') {
+            const engine = await loadEngine();
+            if (!engine) { json(response, { error: 'engine_unavailable' }, 404, headers); return; }
+            state.wasmRequests++;
+            response.writeHead(200, { ...headers, 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Credentials': 'false', 'Content-Type': 'application/wasm' }); response.end(engine.wasmBytes); return;
+        }
         if (!request.headers.cookie?.includes('cache-auth=granted')) { json(response, { error: 'unauthorized' }, 401, headers); return; }
+        if (url.pathname === '/api/read/v1/novels/1/browser-epub/plan') {
+            state.planRequests++;
+            if (state.browserPlanMode === 'auth') { json(response, { error: 'unauthorized' }, 401, headers); return; }
+            if (state.browserPlanMode === 'unsupported') { json(response, { schema_version: 2, supported: false, fallback_reason: 'browser_epub_disabled' }, 200, headers); return; }
+            if (state.browserPlanMode === 'http500') { json(response, { error: 'unavailable' }, 500, headers); return; }
+            const engine = await loadEngine();
+            if (!engine) { json(response, { schema_version: 2, supported: false, fallback_reason: 'engine_unavailable' }, 200, headers); return; }
+            json(response, { schema_version: 2, supported: true, plan: browserSourcePlan(engine, state.revision) }, 200, headers); return;
+        }
         if (url.pathname === '/api/read/v1/novels/1') {
             state.metadataReads++;
             if (state.metadataStatus !== 200) { json(response, { error: 'unavailable' }, state.metadataStatus, headers); return; }
@@ -86,14 +186,14 @@ export async function startCacheFixture(port = 0) {
             if (request.method === 'POST') {
                 const chunks = []; for await (const chunk of request) chunks.push(chunk);
                 const changes = JSON.parse(Buffer.concat(chunks).toString());
-                for (const key of ['revision', 'edition', 'epubStatus', 'metadataStatus']) if (Object.hasOwn(changes, key)) state[key] = changes[key];
+                for (const key of ['revision', 'edition', 'epubStatus', 'metadataStatus', 'browserEpub', 'browserPlanMode']) if (Object.hasOwn(changes, key)) state[key] = changes[key];
             }
             json(response, { ...state, delay: !!state.delay }); return;
         }
         if (url.pathname.startsWith('/api/')) {
             if (!request.headers.cookie?.includes('cache-auth=granted')) { json(response, { error: 'unauthorized' }, 401); return; }
             if (url.pathname === '/api/health') { json(response, { ok: true, authentication_required: false, runtime: 'cloudflare-worker' }); return; }
-            if (url.pathname === '/api/narou/connection') { json(response, { configured: true, source: sourceOrigin, api_base: sourceOrigin + '/api/read/v1', tags: [], use_favorites: false }); return; }
+            if (url.pathname === '/api/narou/connection') { json(response, { configured: true, source: sourceOrigin, api_base: sourceOrigin + '/api/read/v1', tags: [], use_favorites: false, ...(state.browserEpub === true ? { browser_epub: true } : {}) }); return; }
             if (url.pathname === '/api/narou/novels/1/epub') { response.writeHead(302, { Location: sourceOrigin + '/api/read/v1/novels/1/epub', 'Cache-Control': 'no-store' }); response.end(); return; }
             if (url.pathname === '/api/books/1') { json(response, { id: 1, title: 'Immutable S3 EPUB', files: [{ id: 1, file_hash: 'immutable.epub', file_name: 'fixture.epub' }] }); return; }
             if (url.pathname === '/api/books') { json(response, { items: state.catalogue, next_cursor: null }); return; }

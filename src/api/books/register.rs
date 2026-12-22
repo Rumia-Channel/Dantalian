@@ -64,20 +64,14 @@ pub async fn register(
         ));
     }
 
-    let lookup = match external::lookup_isbn(&state.client, &isbn, &state.images_dir).await {
-        Err(external::IsbnLookupError::Ndl(error)) => {
-            tracing::warn!("NDL lookup failed: {}. Retrying with IPv4...", error);
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            external::lookup_isbn(&state.client_ipv4, &isbn, &state.images_dir).await
-        }
-        result => result,
-    }
-    .map_err(|e| {
-        (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({"error": e.to_string()})),
-        )
-    })?;
+    let lookup = external::lookup_isbn(&state.client, &state.client_ipv4, &isbn, &state.images_dir)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({"error": e.to_string()})),
+            )
+        })?;
 
     let Some(lookup) = lookup else {
         return Err((

@@ -150,11 +150,27 @@ pub(crate) async fn lookup_isbn(
     isbn: &str,
 ) -> Result<Option<(NdlBook, &'static str)>> {
     let variants = dantalian::amazon::isbn_lookup_variants(isbn);
-    match ndl::lookup_isbn(env, &variants).await? {
-        Some(book) => Ok(Some((book, "ndl"))),
-        None => Ok(open_library::lookup_isbn(env, &variants)
-            .await?
-            .map(|book| (book, "open_library"))),
+    let ndl_failure = match ndl::lookup_isbn(env, &variants).await {
+        Ok(Some(book)) => return Ok(Some((book, "ndl"))),
+        Ok(None) => None,
+        Err(error) => {
+            let message = error.to_string();
+            worker::console_warn!("NDL lookup failed: {message}. Falling back to Open Library...");
+            Some(message)
+        }
+    };
+    match open_library::lookup_isbn(env, &variants).await {
+        Ok(Some(book)) => Ok(Some((book, "open_library"))),
+        Ok(None) => match ndl_failure {
+            Some(error) => Err(worker::Error::RustError(error)),
+            None => Ok(None),
+        },
+        Err(error) => match ndl_failure {
+            Some(ndl_error) => Err(worker::Error::RustError(format!(
+                "{ndl_error}; Open Library fallback failed: {error}"
+            ))),
+            None => Err(error),
+        },
     }
 }
 

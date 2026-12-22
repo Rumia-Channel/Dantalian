@@ -38,7 +38,7 @@ struct SettingRow {
 }
 
 pub(crate) async fn load_config<D: D1Prepare>(db: &D) -> Result<Config> {
-    let rows = db.prepare("SELECT key,value FROM settings WHERE key IN ('narou.url','narou.tags','narou.use_favorites')")
+    let rows = db.prepare("SELECT key,value FROM settings WHERE key IN ('narou.url','narou.tags','narou.use_favorites','narou.browser_epub')")
         .all().await?.results::<SettingRow>()?;
     let settings: HashMap<_, _> = rows.into_iter().map(|row| (row.key, row.value)).collect();
     let mut config = Config::from_settings(&settings).map_err(worker::Error::RustError)?;

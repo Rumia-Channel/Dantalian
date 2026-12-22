@@ -43,6 +43,7 @@ Worker 本番環境では全書籍ファイル（EPUB / PDF / ZIP）および 8 
 - [ ] **Allowed Methods**: `PUT`, `GET`, `HEAD`
 - [ ] **Allowed Headers**: 指定不要（クライアントはカスタムヘッダを送らないため単純リクエストになる）
 - [ ] **Expose Headers**: `ETag`（multipart 完了通知で各パートの ETag 読み取りに必須）
+- [ ] **ブラウザ EPUB 変換を有効にする場合**: narou.rs 側の S3 バケット CORS でも Dantalian の Origin (`https://<SERVICE_DOMAIN>`) からの `GET` / `HEAD` を許可し、narou.rs の `external-api.allowed-origins` に同じ Origin を登録する。Dantalian 管理画面「設定 → Web 小説（narou.rs）」のブラウザ変換を ON にし、narou.rs Web UI「設定 → Global」の `convert.browser-epub` が ON（既定）であることを確認する。
 
 ---
 

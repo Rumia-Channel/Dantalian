@@ -31,6 +31,7 @@ const hostPlayerScripts = [
 // player 一式は hostPlayerScripts から派生させる。
 export const hostReaderScripts = [
     'epub-cache.js', 'epub-cache-reader.js', 'epub-cache-bibi.js', 'narou-client.js',
+    'narou-epub-conversion.js', 'narou-epub-conversion-worker.js', 'vendor/narou-epub-wasm.js',
     'reader-preferences.js', 'reader-preferences-bibi.js',
     ...hostPlayerScripts.map(path => path.replace(/^\/js\//, '')),
 ];

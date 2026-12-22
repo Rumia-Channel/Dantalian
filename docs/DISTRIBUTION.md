@@ -1,5 +1,16 @@
 # Distribution compliance
 
+## Browser EPUB conversion (`narou_epub_wasm`)
+
+Dantalian's optional browser EPUB conversion uses the GPL-3.0-only
+`narou_epub_wasm` artifact (AozoraEpub3_Lite + narou.rs converter wasm) from
+narou.rs. The generated wasm-bindgen loader is vendored at
+`static/js/vendor/narou-epub-wasm.js`; its license and corresponding source
+information are distributed at `static/licenses/narou-epub-wasm-LICENSE.md`
+and `static/licenses/narou-epub-wasm-SOURCE.txt` (served under `/licenses/`).
+Do not remove these notices from binary, static, or hosted distributions. The
+setting is disabled by default (`narou.browser_epub=false`).
+
 Dantalian includes `fdk-aac-rust`, a **Third-Party Modified Version of the
 Fraunhofer FDK AAC Codec Library for Android** (pure Rust port). This project
 is not an official Fraunhofer project and is not endorsed by Fraunhofer. Every

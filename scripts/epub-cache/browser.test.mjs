@@ -7,7 +7,7 @@ before(async () => { fixture = await startCacheFixture(); browser = await playwr
 beforeEach(async () => {
     if (context) await context.close();
     context = await browser.newContext(); page = await context.newPage();
-    Object.assign(fixture.state, { revision: '2026-01-01T00:00:00Z', edition: 'a', epubStatus: 200, metadataStatus: 200, sourceDownloads: 0, s3Downloads: 0, metadataReads: 0, settingsWrites: 0, delay: null });
+    Object.assign(fixture.state, { revision: '2026-01-01T00:00:00Z', edition: 'a', epubStatus: 200, metadataStatus: 200, sourceDownloads: 0, s3Downloads: 0, metadataReads: 0, settingsWrites: 0, delay: null, browserEpub: false, browserPlanMode: 'source', planRequests: 0, wasmRequests: 0, inputRequests: 0 });
     await page.goto(fixture.origin + '/login');
     await page.addScriptTag({ url: fixture.origin + '/js/epub-cache.js' });
 });
@@ -75,6 +75,45 @@ test('narou last_update reuses unchanged bytes and replaces an updated EPUB', as
     await page.reload(); await ready();
     assert.match(await contents(), /Revision B: the updated EPUB replaces the original/);
     assert.equal(fixture.state.sourceDownloads, 2);
+});
+
+test('browser EPUB conversion renders the source plan, then reopens from device cache', async () => {
+    fixture.state.browserEpub = true;
+    fixture.state.browserPlanMode = 'source';
+    try {
+        await page.goto(readerUrl()); await ready();
+        assert.match(await contents(), /これはブラウザ変換の本文です/);
+        assert.equal(fixture.state.sourceDownloads, 0, 'Worker EPUB endpoint must not be downloaded');
+        assert.equal(fixture.state.planRequests, 1);
+        assert.ok(fixture.state.wasmRequests >= 1, 'real wasm fetched from the plan engine URL');
+        assert.ok(fixture.state.inputRequests >= 1, 'presigned-style inputs fetched directly');
+        const wasmAfterFirst = fixture.state.wasmRequests;
+        const inputsAfterFirst = fixture.state.inputRequests;
+        await page.reload(); await ready();
+        assert.match(await contents(), /これはブラウザ変換の本文です/);
+        assert.equal(fixture.state.planRequests, 1, 'cache hit must not fetch a plan');
+        assert.equal(fixture.state.wasmRequests, wasmAfterFirst, 'cache hit must not fetch wasm');
+        assert.equal(fixture.state.inputRequests, inputsAfterFirst, 'cache hit must not fetch inputs');
+        assert.equal(fixture.state.sourceDownloads, 0);
+    } finally { fixture.state.browserEpub = false; fixture.state.browserPlanMode = 'source'; }
+});
+
+test('unsupported browser plan falls back to the Worker EPUB download', async () => {
+    fixture.state.browserEpub = true;
+    fixture.state.browserPlanMode = 'unsupported';
+    try {
+        await page.goto(readerUrl()); await ready();
+        assert.match(await contents(), /Revision A: the complete original EPUB/);
+        assert.equal(fixture.state.planRequests, 1);
+        assert.equal(fixture.state.sourceDownloads, 1);
+    } finally { fixture.state.browserEpub = false; fixture.state.browserPlanMode = 'source'; }
+});
+
+test('without browser_epub in the connection no plan is requested', async () => {
+    await page.goto(readerUrl()); await ready();
+    assert.match(await contents(), /Revision A: the complete original EPUB/);
+    assert.equal(fixture.state.planRequests, 0);
+    assert.equal(fixture.state.sourceDownloads, 1);
 });
 
 test('failed update preserves the real 503 and never supplies old bytes as the new version', async () => {

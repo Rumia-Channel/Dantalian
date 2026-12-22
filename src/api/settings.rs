@@ -5,6 +5,7 @@ const ALLOWED_SETTING_KEYS: &[&str] = &[
     "narou.url",
     "narou.tags",
     "narou.use_favorites",
+    "narou.browser_epub",
     "discogs_token",
     "musicbrainz_contact",
     "upload.cover_max_mb",
@@ -101,9 +102,9 @@ fn validate_setting(key: &str, value: &str) -> Result<(), String> {
         "narou.tags" => {
             crate::narou::parse_tags(value)?;
         }
-        "narou.use_favorites" => {
+        "narou.use_favorites" | "narou.browser_epub" => {
             if !matches!(value, "true" | "false") {
-                return Err("narou.use_favorites は true または false で指定してください".into());
+                return Err(format!("{key} は true または false で指定してください"));
             }
         }
         "upload.cover_max_mb" | "upload.audio_max_mb" | "upload.file_max_mb" => {
@@ -233,6 +234,9 @@ mod tests {
     fn rejects_invalid_boolean_and_schedule_values() {
         assert!(validate_setting("backup.enabled", "true").is_ok());
         assert!(validate_setting("backup.enabled", "yes").is_err());
+        assert!(validate_setting("narou.browser_epub", "true").is_ok());
+        assert!(validate_setting("narou.browser_epub", "false").is_ok());
+        assert!(validate_setting("narou.browser_epub", "yes").is_err());
         assert!(validate_setting("backup.schedule_time", "03:30").is_ok());
         assert!(validate_setting("backup.schedule_time", "not-a-time").is_err());
         assert!(validate_setting("backup.schedule_tz", "Asia/Tokyo").is_ok());
