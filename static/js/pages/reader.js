@@ -308,6 +308,7 @@ function createSession(container, search, launch, router) {
                     bookKey: client.bookKey(Number(request.narouId), resolved.connection),
                     contentHash: client.contentHash(resolved.novel),
                 },
+                openTimeoutMs: resolved.openTimeoutMs,
             };
         }
         const resolved = await launch.resolveBookReaderLaunch({

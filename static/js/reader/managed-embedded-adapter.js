@@ -85,8 +85,10 @@ async function importHostClient() {
 export class ManagedEmbeddedBibiAdapter extends ReaderAdapter {
     // options:
     //   mount:            iframe をぶら下げるコンテナ要素 (必須)
-    //   resolveBook:      async (normalizedRequest) => { url, identity: { bookKey, contentHash } }
-    //                     Bibi 配布ページの起動 URL と、照合に使う書籍の同一性を返す
+    //   resolveBook:      async (normalizedRequest) => { url, identity: { bookKey, contentHash }, openTimeoutMs? }
+    //                     Bibi 配布ページの起動 URL と、照合に使う書籍の同一性を返す。
+    //                     openTimeoutMs はブラウザ EPUB 変換など起動に時間がかかる
+    //                     書籍だけで、ホストが操作可能になるまで待つ上限を延ばす。
     //   acceptNavigation: async (message, transaction) => boolean
     //                     シリーズ間移動のホスト検証。受理したときだけ true
     //   importClient:     テスト差し替え用。省略時は配布物を動的 import する
@@ -142,12 +144,16 @@ export class ManagedEmbeddedBibiAdapter extends ReaderAdapter {
         const frame = this.mount.ownerDocument.createElement("iframe");
         frame.className = "reader-embed-frame";
         frame.setAttribute("title", "読書");
-        const client = new ManagedBibiHost(frame, {
+        const hostOptions = {
             navigationPaths: [...MANAGED_NAVIGATION_PATHS],
             onNavigate: this.acceptNavigation
                 ? (message, transaction) => this.acceptNavigation(message, transaction)
                 : undefined,
-        });
+        };
+        if (Number.isFinite(resolved.openTimeoutMs) && resolved.openTimeoutMs > 0) {
+            hostOptions.openTimeout = resolved.openTimeoutMs;
+        }
+        const client = new ManagedBibiHost(frame, hostOptions);
         this.frame = frame;
         this.client = client;
         this.mount.appendChild(frame);
