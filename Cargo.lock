@@ -843,7 +843,7 @@ dependencies = [
 
 [[package]]
 name = "dantalian"
-version = "0.5.21"
+version = "0.5.22"
 dependencies = [
  "aws-sdk-s3",
  "axum",
