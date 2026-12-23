@@ -165,7 +165,7 @@ dependencies = [
 
 [[package]]
 name = "dantalian"
-version = "0.5.18"
+version = "0.5.19"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -176,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "dantalian-worker"
-version = "0.5.18"
+version = "0.5.19"
 dependencies = [
  "dantalian",
  "futures-util",
