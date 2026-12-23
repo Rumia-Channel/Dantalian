@@ -477,6 +477,109 @@ html[data-compact="true"] .player-volslider {
     width: 6rem;
 }
 
+/* ===== CD カード: 狭い画面では全幅のアルバムカードにする =====
+   書籍と同じ固定幅トラックに CD カードを収めると、曲名・アーティスト名・
+   操作ボタンが 1 文字単位で折り返され、曲名は幅 0 に潰れて読めなくなる。
+   カード 1 枚に十分な幅を割り当てられない constrained / narrow / compact
+   では、CD カードだけを全幅の 1 行に広げる（書籍・シリーズの密度は変えない）。
+   上段は正方形ジャケット + 題名・アーティスト、下段は全幅でトラック一覧と
+   再生 / 一括 DL ボタンを並べる。全幅カードが間延びしないよう上限幅を設ける。 */
+html:is([data-compact="true"], [data-narrow="true"], [data-constrained="true"]) {
+    & .cd-card-v {
+        grid-column: 1 / -1;
+        max-width: 34rem;
+        display: grid;
+        grid-template-columns: 6.25rem minmax(0, 1fr);
+        align-items: start;
+        column-gap: 0.8rem;
+    }
+
+    & .cd-card-v > .book-cover,
+    & .cd-card-v > .book-cover-placeholder {
+        grid-column: 1;
+        grid-row: 1 / span 2;
+        width: 100%;
+        height: auto;
+        aspect-ratio: 1 / 1;
+        object-fit: contain;
+    }
+
+    /* .book-info の枠を外し、題名・アーティスト・トラック・操作を
+       カード自身のグリッドへ直接並べる。 */
+    & .cd-card-v > .book-info {
+        display: contents;
+    }
+
+    & .cd-card-v .book-title {
+        grid-column: 2;
+        grid-row: 1;
+        margin: 0;
+        padding: 0.75rem 0.75rem 0 0;
+        font-size: 1rem;
+        line-height: 1.4;
+    }
+
+    & .cd-card-v .book-author {
+        grid-column: 2;
+        grid-row: 2;
+        padding: 0.2rem 0.75rem 0.6rem 0;
+        font-size: 0.8rem;
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+    }
+
+    & .cd-card-v .cd-card-tracks {
+        grid-column: 1 / -1;
+        grid-row: 3;
+        margin-top: 0.55rem;
+        padding: 0.5rem 0.75rem 0.35rem;
+        border-top: 1px solid var(--color-border);
+        font-size: 0.8rem;
+        line-height: 1.4;
+    }
+
+    & .cd-card-v .cd-card-track {
+        gap: 0.4rem;
+        min-height: 1.9rem;
+    }
+
+    & .cd-card-v .cd-card-more {
+        grid-column: 1 / -1;
+        grid-row: 4;
+        margin-top: 0;
+        padding: 0 0.75rem 0.45rem;
+        font-size: 0.7rem;
+    }
+
+    & .cd-card-v .cd-card-tracks-empty {
+        grid-column: 1 / -1;
+        grid-row: 3;
+        padding: 0 0.75rem 0.55rem;
+        font-size: 0.75rem;
+    }
+
+    & .cd-card-v .cd-card-actions {
+        grid-column: 1 / -1;
+        grid-row: 5;
+        gap: 0.5rem;
+        margin-top: 0;
+        padding: 0.55rem 0.75rem 0.75rem;
+        border-top: 1px solid var(--color-border);
+    }
+
+    & .cd-card-v .cd-card-action {
+        flex: 1 1 0;
+        min-width: 0;
+        padding: 0.35rem 0.75rem;
+        white-space: nowrap;
+        font-size: 0.8rem;
+    }
+
+    & .cd-card-v .cd-card-action .material-icons {
+        font-size: 1.05rem;
+    }
+}
+
 /* ===== モバイルシェル: 端末状態駆動の操作配置 =====
    data-layout は device.js が端末種別・物理画面・ビューポートを合成して決める。
    ここにはグリッド密度ではなく、ボトムナビを前提にした操作配置だけを置く。
