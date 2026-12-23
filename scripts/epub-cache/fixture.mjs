@@ -158,11 +158,11 @@ export async function startCacheFixture(port = 0) {
         if (url.pathname === '/api/read/v1/novels/1/browser-epub/plan') {
             state.planRequests++;
             if (state.browserPlanMode === 'auth') { json(response, { error: 'unauthorized' }, 401, headers); return; }
-            if (state.browserPlanMode === 'unsupported') { json(response, { schema_version: 2, supported: false, fallback_reason: 'browser_epub_disabled' }, 200, headers); return; }
+            if (state.browserPlanMode === 'unsupported') { json(response, { schema_version: 3, supported: false, fallback_reason: 'browser_epub_disabled' }, 200, headers); return; }
             if (state.browserPlanMode === 'http500') { json(response, { error: 'unavailable' }, 500, headers); return; }
             const engine = await loadEngine();
-            if (!engine) { json(response, { schema_version: 2, supported: false, fallback_reason: 'engine_unavailable' }, 200, headers); return; }
-            json(response, { schema_version: 2, supported: true, plan: browserSourcePlan(engine, state.revision) }, 200, headers); return;
+            if (!engine) { json(response, { schema_version: 3, supported: false, fallback_reason: 'engine_unavailable' }, 200, headers); return; }
+            json(response, { schema_version: 3, supported: true, plan: browserSourcePlan(engine, state.revision) }, 200, headers); return;
         }
         if (url.pathname === '/api/read/v1/novels/1') {
             state.metadataReads++;

@@ -1,5 +1,5 @@
 narou_epub_wasm / AozoraEpub3_Lite (GPL-3.0-only)
 Source and build instructions: https://github.com/Rumia-Channel/narou.rs
 Upstream: https://github.com/Rumia-Channel/AozoraEpub3_Lite
-Artifact build id: 8c5bcf8c9027d7c3b8d2d0d37dd3a658e9ee677f708359e4e2b03e25d9f9cb64
-Schema/ABI: 2/1
+Artifact build id: b542f52fbd248aa3dd52259f38482b77912d19836ad541a5846c7fc119efb1ec
+Schema/ABI: 3/2

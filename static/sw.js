@@ -79,10 +79,12 @@ const BIBI_HOST_PAGE = "/vendor/bibi/dantalian.html";
 // トップ画面などが開けなくなる。失敗した資産はインストールを壊さず、
 // 初回アクセス時にランタイム経路で取得される。
 const SHELL_LAZY_ASSETS = [
+    "/css/book-card.css", "/css/detail.css", "/css/form.css", "/css/licenses.css",
+    "/css/music.css", "/css/playlist.css", "/css/series.css", "/css/reader-embed.css",
     "/js/pages/catalogue.js", "/js/pages/music.js", "/js/pages/authors.js",
     "/js/pages/register.js", "/js/pages/edit.js", "/js/pages/manage.js",
     "/js/pages/licenses.js", "/js/pages/reader.js",
-    "/js/reader/managed-embedded-adapter.js", "/css/reader-embed.css",
+    "/js/reader/managed-embedded-adapter.js",
     "/js/reader-launch.js",
     "/js/reader/adapter.js", "/js/reader/controller.js", "/js/reader/standalone-adapter.js",
     "/js/audio-preprocessor.js", "/js/book-grid.js", "/js/book-links.js", "/js/borrowers.js",
@@ -98,6 +100,12 @@ const SHELL_LAZY_ASSETS = [
     "/js/register/tabs.js", "/js/searchable-select.js", "/js/series.js",
     "/js/settings-manage.js", "/js/storage-locations.js", "/js/upload-target.js",
     "/js/upload.js",
+];
+// CSS の @font-face は ?v= を付けずに /fonts/ を参照するため、バージョンなしの
+// URL のまま App Shell キャッシュへ保存する。
+const SHELL_FONT_ASSETS = [
+    "/fonts/MaterialIcons-Regular.ttf",
+    "/fonts/MaterialIconsOutlined-Regular.otf",
 ];
 function isVersionedStaticAsset(url) {
     if (!url.searchParams.has("v")) return false;
@@ -301,6 +309,16 @@ self.addEventListener("install", (event) => {
                 // 先読みの失敗は無視する。
             }
         }));
+        await Promise.all(SHELL_FONT_ASSETS.map(async (path) => {
+            const url = new URL(path, self.location.origin).href;
+            try {
+                const asset = await fetch(url, { cache: "reload" });
+                if (!asset.ok) return;
+                await cache.put(url, asset);
+            } catch {
+                // フォントの先読み失敗はインストールを止めない。
+            }
+        }));
         await cache.put("/", shell);
     })());
 });
@@ -383,6 +401,12 @@ self.addEventListener("fetch", (event) => {
     // Bibi 配布物 (?v= の有無にかかわらず): キャッシュ優先。
     if (isBibiAsset(url)) {
         event.respondWith(cacheFirst(request, READER_CACHE));
+        return;
+    }
+
+    // CSS の @font-face はバージョンなしの /fonts/ を参照する。
+    if (url.pathname.startsWith("/fonts/")) {
+        event.respondWith(cacheFirst(request, SHELL_CACHE));
         return;
     }
 

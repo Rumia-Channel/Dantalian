@@ -322,6 +322,13 @@ test('an active shell refuses an uncached page module from a different generatio
         await page.evaluate(async () => (await navigator.serviceWorker.ready).update());
         const update = page.getByRole('button', { name: '更新する' });
         await update.waitFor({ timeout: 8000 });
+        // The shell now precaches lazy page modules and stylesheets; evict one
+        // module so this test still exercises the cross-generation refusal path.
+        await page.evaluate(async (version) => {
+            const names = await caches.keys();
+            const shell = names.find((name) => name.startsWith('dantalian-shell-') && name.endsWith(version));
+            if (shell) await (await caches.open(shell)).delete('/js/pages/music.js?v=' + version);
+        }, originalVersion);
         await page.locator('#nav-music').click({ timeout: 5000 });
         await page.getByRole('heading', { name: '読み込みに失敗しました' }).waitFor({ timeout: 5000 });
         await update.click();

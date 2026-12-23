@@ -14,16 +14,16 @@ const CONNECTION = { api_base: 'https://narou.example.com/api/read/v1', browser_
 
 function makePlan(overrides = {}) {
   const engine = Object.assign({
-    build_id: BUILD_ID, abi_version: 1, schema_version: 2,
+    build_id: BUILD_ID, abi_version: 2, schema_version: 3,
     manifest_url: 'https://narou.example.com/assets/epub-wasm/manifest.json',
     loader_url: 'https://narou.example.com/assets/epub-wasm/epub_wasm.js',
     loader_sha256: sha256(LOADER_BYTES),
     wasm_url: 'https://narou.example.com/engine.wasm', wasm_sha256: sha256(WASM_BYTES),
   }, overrides.engine || {});
   const novel = Object.assign({ id: 1, revision: '2026-01-01T00:00:00Z', title: 'T', author: 'A', filename: 't.epub' }, overrides.novel || {});
-  return Object.assign({ schema_version: 2, engine, novel, options: {}, inputs: [], max_images: 512 }, overrides.plan || {});
+  return Object.assign({ schema_version: 3, engine, novel, options: {}, inputs: [], max_images: 512 }, overrides.plan || {});
 }
-function envelope(plan, extra = {}) { return Object.assign({ schema_version: 2, supported: true, plan }, extra); }
+function envelope(plan, extra = {}) { return Object.assign({ schema_version: 3, supported: true, plan }, extra); }
 
 function makeCaches(seed = {}) {
   const store = new Map(Object.entries(seed));
@@ -145,14 +145,14 @@ for (const status of [401, 403]) {
 
 test('unsupported, HTTP, non-JSON and network plan failures fall back without a worker', async () => {
   const cases = [
-    [{ status: 200, body: { schema_version: 2, supported: false, fallback_reason: 'browser_epub_disabled' } }],
+    [{ status: 200, body: { schema_version: 3, supported: false, fallback_reason: 'browser_epub_disabled' } }],
     [{ status: 500, body: {} }],
     [{ status: 200, jsonThrow: true }],
     [{ throwError: true }],
     [{ status: 200, body: envelope(makePlan(), { schema_version: 1 }) }],
     [{ status: 200, body: envelope(makePlan({ novel: { id: 2 } })) }],
     [{ status: 200, body: envelope(makePlan({ plan: { schema_version: 1 } })) }],
-    [{ status: 200, body: { schema_version: 2, supported: true } }],
+    [{ status: 200, body: { schema_version: 3, supported: true } }],
   ];
   for (const planSequence of cases) {
     const { FakeWorker, instances } = makeWorkerClass('done');
@@ -165,7 +165,7 @@ test('unsupported, HTTP, non-JSON and network plan failures fall back without a 
 });
 
 test('engine identity mismatch falls back before loader or wasm fetch', async () => {
-  for (const engine of [{ abi_version: 2 }, { schema_version: 1 }, { build_id: 'xyz' }, { wasm_sha256: 'beef' }, { loader_sha256: '' }]) {
+  for (const engine of [{ abi_version: 1 }, { schema_version: 2 }, { build_id: 'xyz' }, { wasm_sha256: 'beef' }, { loader_sha256: '' }]) {
     const { FakeWorker, instances } = makeWorkerClass('done');
     const { conversion, requests } = loadConversion({ WorkerClass: FakeWorker, planSequence: [{ status: 200, body: envelope(makePlan({ engine })) }] });
     const result = await conversion.convert(baseOptions());
