@@ -182,10 +182,21 @@
         // desktop-site 表示では documentElement.clientWidth が視覚幅しか返さないことがある。
         // innerWidth・レイアウト済み body・visualViewport を含めた最大値をレイアウト幅とする。
         const rawShape = screenShape(env);
+        // 幅は body.clientWidth がレイアウト幅を保持する環境があるため採用する。
+        // 一方 body.clientHeight は Dantalian のスクロールするページではコンテンツ高になり
+        // viewport より大きくなる。body が documentElement / innerWidth より明確に広い
+        // desktop-site 表示の変則環境でのみ、レイアウト済み body の高さも手掛かりに加える。
         const width = largestPositive(env.documentWidth, env.bodyWidth, env.viewportWidth, env.visualViewportWidth)
             || rawShape.shortest;
-        const height = largestPositive(env.documentHeight, env.bodyHeight, env.viewportHeight, env.visualViewportHeight)
-            || rawShape.longest;
+        const bodyWidth = positiveNumber(env.bodyWidth);
+        const rootOrViewportWidth = Math.max(positiveNumber(env.documentWidth) || 0, positiveNumber(env.viewportWidth) || 0);
+        const bodyCarriesLayout = bodyWidth !== null && bodyWidth > rootOrViewportWidth * 1.1;
+        const height = largestPositive(
+            env.documentHeight,
+            bodyCarriesLayout ? env.bodyHeight : null,
+            env.viewportHeight,
+            env.visualViewportHeight,
+        ) || rawShape.longest;
         let orientation = "unknown";
         if (width && height) orientation = width > height ? "landscape" : "portrait";
         else {

@@ -585,6 +585,33 @@ test("environment collector records laid-out body dimensions beside root client 
     assert.equal(env.media.displayStandalone, true);
 });
 
+test("scrollable page content height does not turn a rotated landscape phone back into portrait", () => {
+    const rotated = touchScreen({ width: 915, height: 412, viewportWidth: 915, viewportHeight: 412, dpr: 1 });
+    const result = classifyDeviceEnvironment({
+        ...rotated,
+        userAgent: DESKTOP_MODE_UA,
+        userAgentDataPlatform: "Linux",
+        userAgentDataMobile: false,
+        legacyPlatform: "Linux x86_64",
+        vendor: "Google Inc.",
+        orientationType: "landscape-primary",
+        orientationAngle: 90,
+        documentWidth: 915,
+        documentHeight: 412,
+        // Dantalian のページは縦スクロールするため body.clientHeight が viewport より大きくなる。
+        bodyWidth: 915,
+        bodyHeight: 831,
+        visualViewportWidth: 915,
+        visualViewportHeight: 412,
+    });
+    assert.equal(result.device, "smartphone");
+    assert.equal(result.orientation, "landscape");
+    assert.equal(result.layout, "mobile-landscape");
+    assert.equal(result.layoutWidth, 915);
+    assert.equal(result.physicalLayoutWidth, 915);
+    assert.equal(result.uiScale, 1);
+});
+
 test("manual layout override preserves detected hardware", () => {
     const phoneEnv = {
         ...androidPhone(),
