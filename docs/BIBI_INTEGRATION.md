@@ -104,6 +104,8 @@ git -C .tmp/bibi-source cat-file blob HEAD:LICENSE | sha256sum
 - 管理画面「設定 → Web 小説（narou.rs）」の `narou.browser_epub`（サーバー保存、既定 OFF）が有効で、narou.rs が対応する GPL 版 Worker の場合、キャッシュミス時は先にブラウザ内 EPUB 変換を試みます。
   - [`static/js/narou-epub-conversion.js`](../static/js/narou-epub-conversion.js) が plan 取得・wasm キャッシュ・Dedicated Worker 制御・フォールバックを担当し、[`narou-epub-conversion-worker.js`](../static/js/narou-epub-conversion-worker.js) がローカルの [`vendor/narou-epub-wasm.js`](../static/js/vendor/narou-epub-wasm.js) ローダーと narou.rs から SHA-256 検証した wasm を実行します。plan は schema 3 / ABI 2 に対応し、仮想小説ではメンバー TOC・挿絵候補のメタデータだけをサーバーから受け取り、本文取得と挿絵エイリアス割り当てを wasm 内で行います。
   - キャッシュ済み `novel.txt` は必須ではなく、未変換・独自 EPUB 順・仮想小説も plan の生 TOC/本文/設定を使ってブラウザ内で本文変換〜EPUB 構築まで行います。S3 へ直接 presigned GET し、Dantalian サーバーは plan/本文/EPUB をプロキシしません。
+  - ブラウザ変換が有効なオンラインの narou.rs 作品では、多数の挿絵を持つ仮想小説などの変換に時間がかかるため、SPA の Managed Embedded 起動待ち期限を 15 分に延長します（通常書籍は Bibi 既定の 120 秒）。
+  - 変換 Worker は、仮想小説の複数メンバーが同じ挿絵を指す場合など内容が同一の挿絵入力を SHA-256 とサイズで判定して 1 回だけ取得し、別内容の挿絵は同時 4 件まで先行取得して wasm 処理と重ねます。
   - 自動フォールバックするのは未対応 plan・エンジン/ハッシュ不一致・CORS/ネットワーク・変換失敗・生成 EPUB の parse 失敗時で、従来の `/api/narou/novels/{id}/epub` を 1 回だけ取得します。plan の 401/403 はフォールバックせず既存の認証エラー導線へ渡します。
   - ブラウザ変換には GPL-3.0-only の `epub_wasm` を使用します。配布物には `/licenses/narou-epub-wasm-LICENSE.md` と `/licenses/narou-epub-wasm-SOURCE.txt` を含めてください。
 

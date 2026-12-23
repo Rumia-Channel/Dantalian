@@ -43,6 +43,9 @@ test("Worker settings persist narou.browser_epub and expose it on the connection
     });
     assert.equal(saved.status, 200);
     assert.equal(saved.body["narou.browser_epub"], "true");
+    const persisted = await request("GET", "/api/settings");
+    assert.equal(persisted.status, 200);
+    assert.equal(persisted.body["narou.browser_epub"], "true");
     const connection = await request("GET", "/api/narou/connection");
     assert.equal(connection.status, 200);
     assert.equal(connection.body.browser_epub, true);
@@ -51,6 +54,7 @@ test("Worker settings persist narou.browser_epub and expose it on the connection
     const disabled = await request("PUT", "/api/settings", { "narou.browser_epub": "false" });
     assert.equal(disabled.status, 200);
     assert.equal(disabled.body["narou.browser_epub"], "false");
+    assert.equal((await request("GET", "/api/settings")).body["narou.browser_epub"], "false");
     assert.equal((await request("GET", "/api/narou/connection")).body.browser_epub, false);
   } finally {
     await request("PUT", "/api/settings", { "narou.browser_epub": "false", "narou.url": "" });

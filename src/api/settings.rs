@@ -218,7 +218,7 @@ pub async fn update_settings(
 
 #[cfg(test)]
 mod tests {
-    use super::validate_setting;
+    use super::{is_allowed_key, is_secret_key, validate_setting};
 
     #[test]
     fn validates_upload_limits_and_media_types() {
@@ -234,6 +234,8 @@ mod tests {
     fn rejects_invalid_boolean_and_schedule_values() {
         assert!(validate_setting("backup.enabled", "true").is_ok());
         assert!(validate_setting("backup.enabled", "yes").is_err());
+        assert!(is_allowed_key("narou.browser_epub"));
+        assert!(!is_secret_key("narou.browser_epub"));
         assert!(validate_setting("narou.browser_epub", "true").is_ok());
         assert!(validate_setting("narou.browser_epub", "false").is_ok());
         assert!(validate_setting("narou.browser_epub", "yes").is_err());

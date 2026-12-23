@@ -9,9 +9,13 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 
 import { ManagedEmbeddedBibiAdapter, MANAGED_NAVIGATION_PATHS } from "../../static/js/reader/managed-embedded-adapter.js";
 import { describeReaderOpenError } from "../../static/js/pages/reader.js";
+
+const require = createRequire(import.meta.url);
+const ReaderLaunch = require("../../static/js/reader-launch.js");
 
 const LAUNCH_URL = "/vendor/bibi/dantalian.html?book=1&book-key=k&content-hash=h";
 const IDENTITY = { bookKey: "book:1", contentHash: "hash-1" };
@@ -275,4 +279,51 @@ test("open a second time on the same adapter is rejected", async () => {
     assert.equal(error.code, "READER_DISPOSED");
     return true;
   });
+});
+
+test("open passes a resolved host open deadline and leaves the default untouched", async () => {
+  const extended = fakeClientModule();
+  const withDeadline = makeAdapter({
+    clientModule: extended,
+    resolveBook: async () => ({ url: LAUNCH_URL, identity: IDENTITY, openTimeoutMs: 900000 }),
+  });
+  await withDeadline.adapter.open(VALID_REQUEST);
+  assert.equal(extended.instances[0].options.openTimeout, 900000);
+
+  const regular = fakeClientModule();
+  const withoutDeadline = makeAdapter({ clientModule: regular });
+  await withoutDeadline.adapter.open(VALID_REQUEST);
+  assert.equal("openTimeout" in regular.instances[0].options, false, "regular books keep Bibi's default");
+});
+
+test("online narou browser EPUB launches extend the host deadline; plain and offline launches do not", async () => {
+  const novel = { id: 11900, title: "テスト小説", last_update: "2026-01-01T00:00:00Z" };
+  const connection = { source: "https://narou.example.test", api_base: "https://narou.example.test/api/read/v1" };
+  function clientFor(result) {
+    return {
+      loadNovel: async () => result,
+      epubUrl: (id) => `/api/narou/novels/${id}/epub`,
+      bookKey: (id, value) => `narou:${id}@${value.source}`,
+      contentHash: (item) => `hash-${item.id}`,
+    };
+  }
+  async function launch(result) {
+    return ReaderLaunch.resolveNarouReaderLaunch({
+      narouId: "11900", origin: "https://dantalian.test", narouClient: clientFor(result),
+    });
+  }
+  assert.equal(ReaderLaunch.BROWSER_EPUB_OPEN_TIMEOUT_MS, 15 * 60 * 1000);
+  const enabled = await launch({ novel, connection: { ...connection, browser_epub: true } });
+  assert.equal(enabled.browserEpub, true);
+  assert.equal(enabled.offline, false);
+  assert.equal(enabled.openTimeoutMs, ReaderLaunch.BROWSER_EPUB_OPEN_TIMEOUT_MS);
+
+  const disabled = await launch({ novel, connection: { ...connection, browser_epub: false } });
+  assert.equal(disabled.browserEpub, false);
+  assert.equal(disabled.openTimeoutMs, undefined);
+
+  const offline = await launch({ novel, connection: { ...connection, browser_epub: true }, offline: true });
+  assert.equal(offline.offline, true);
+  assert.equal(offline.browserEpub, false, "offline cache playback never starts browser conversion");
+  assert.equal(offline.openTimeoutMs, undefined);
 });

@@ -116,7 +116,7 @@ NDL / Open Library には表紙画像が含まれないため、商品ページ�
 | --- | --- | --- |
 | `narou.url` | ブラウザから到達できる narou.rs の HTTPS URL（Native ループバックのみ HTTP 可、パス接頭辞可） | 空（無効） |
 | `narou.use_favorites` | narou.rs のお気に入りタグを対象に含めるか | `true` |
-| `narou.browser_epub` | ブラウザ EPUB 変換を使うか（`true` / `false`）。Dantalian のサーバー側 DB の `settings` に保存され、`GET /api/narou/connection` の `browser_epub` でブラウザへ返る。Native / Worker 共通 | `false` |
+| `narou.browser_epub` | ブラウザ EPUB 変換を使うか（`true` / `false`）。Dantalian のサーバー側 DB の `settings` に保存され、`GET /api/narou/connection` の `browser_epub` でブラウザへ返る。管理画面でチェックを切り替えると単独で `PUT /api/settings` へ保存され、すべてのブラウザ・端末で共有される。Native / Worker 共通 | `false` |
 | `narou.tags` | 対象タグの条件の JSON 配列（UI では 1 行に 1 条件）。行どうしは OR、行の中の空白区切りは AND、`|` は OR、先頭の `-` は除外。空白を含むタグは `"..."` で囲む | `[]` |
 
 ### 動作・制約
@@ -127,6 +127,7 @@ NDL / Open Library には表紙画像が含まれないため、商品ページ�
 - **ブラウザ EPUB 変換**: `narou.browser_epub=true` かつ接続がオンラインのとき、キャッシュミスした作品の EPUB は利用者のブラウザ内で次のように生成されます。
   - ブラウザが narou.rs の `{api_base}/novels/{id}/browser-epub/plan` を取得し、ローカルの `epub_wasm` ローダーと plan の `wasm_url` から取得・SHA-256 検証した wasm を Dedicated Worker で実行します。plan は schema 3 / ABI 2 対応の narou.rs と Dantalian の epub_wasm が必要です。仮想小説のメンバー順 plan は TOC・挿絵候補などのメタデータだけを返し、wasm が本文取得時に挿絵エイリアスを初出順で割り当てます（narou.rs 側の S3 マニフェストキャッシュは透過的に利用されます）。
   - 本文セクション・挿絵は narou.rs が発行した短期限の presigned S3 GET URL から直接取得し、AozoraEpub3_Lite + 本文コンバーターで EPUB を組み立てます。キャッシュ済み `novel.txt` の有無や独自 EPUB 順・仮想小説かどうかでは制限されません。
+  - Worker は内容が同一の挿絵入力（同じ SHA-256 とサイズの `encoding: "none"`）を 1 回の取得で共有し、別内容の挿絵は同時 4 件まで先行取得します。SPA の Managed Embedded リーダーはブラウザ変換が有効なオンラインの narou.rs 作品だけ起動待ち期限を 15 分に延長します。
   - 認証エラー (401/403) は既存のエラー導線へ伝え、それ以外の未対応 plan・エンジン不一致・ネットワーク/CORS・変換失敗・生成物の読み込み失敗は従来の `/api/narou/novels/{id}/epub`（Worker EPUB）へ自動フォールバックします。キャッシュヒット時は plan/wasm/S3 を取得しません。
   - 有効化には Dantalian の `narou.browser_epub` に加え、narou.rs 側の GPL 版 Worker に `epub_wasm` が含まれること、narou.rs Web UI「設定 → Global」の `convert.browser-epub` が有効（既定 ON）なこと、narou.rs の `external-api.allowed-origins` に Dantalian の Origin が含まれること、S3 バケット CORS が GET/HEAD を許可していることが必要です。
   - ブラウザ変換には GPL-3.0-only の `epub_wasm`（AozoraEpub3_Lite）を使用します。ライセンス/ソース情報は `/licenses/narou-epub-wasm-LICENSE.md` / `/licenses/narou-epub-wasm-SOURCE.txt` を参照してください。

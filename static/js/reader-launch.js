@@ -38,6 +38,10 @@
     const NAROU_ID_PATTERN = /^(0|[1-9]\d*)$/;
 
     const BIBI_PAGE = "/vendor/bibi/dantalian.html";
+    // ブラウザ EPUB 変換は大きな作品・仮想小説ほど全挿絵の取得と wasm 処理に
+    // 数分かかる。SPA ホスト側の既定の起動期限（120 秒）を超えて打ち切られないよう、
+    // ブラウザ変換が有効なオンラインの narou.rs 作品だけ待ち時間を延ばす。
+    const BROWSER_EPUB_OPEN_TIMEOUT_MS = 15 * 60 * 1000;
     const BOOK_STORAGE_NAMESPACE = "dantalian";
     const NAROU_STORAGE_NAMESPACE = "narou";
     const DEFAULT_STORAGE_USER = "local";
@@ -251,7 +255,7 @@
         const client = narouClient || (typeof window !== "undefined" ? window.narouClient : null);
         if (!client) throw new Error(MESSAGES.narouClient);
         const novelId = Number(narouId);
-        const { novel, connection } = await client.loadNovel(novelId);
+        const { novel, connection, offline } = await client.loadNovel(novelId);
         const returnPath = sanitizeReturnPath(from, resolveOrigin(origin));
         const href = buildBibiLaunchUrl({
             bookUrl: client.epubUrl(novelId),
@@ -263,9 +267,13 @@
             entry,
             origin,
         });
+        const browserEpub = offline !== true && Boolean(connection && connection.browser_epub === true);
         return {
             novel,
             connection,
+            offline: offline === true,
+            browserEpub,
+            openTimeoutMs: browserEpub ? BROWSER_EPUB_OPEN_TIMEOUT_MS : undefined,
             title: novel.title || `小説 ${novelId}`,
             returnPath,
             href,
@@ -284,6 +292,7 @@
         ALLOWED_RETURN_PATHS,
         RETURN_LABELS,
         BIBI_PAGE,
+        BROWSER_EPUB_OPEN_TIMEOUT_MS,
         BOOK_STORAGE_NAMESPACE,
         NAROU_STORAGE_NAMESPACE,
         DEFAULT_STORAGE_USER,
