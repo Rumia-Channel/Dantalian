@@ -45,13 +45,13 @@
 
     function validateEnvelope(envelope, novelId, expectedRevision) {
         if (!envelope || typeof envelope !== 'object') return fallback('plan-invalid');
-        if (envelope.schema_version !== 2 || envelope.supported !== true) return fallback('unsupported');
+        if (envelope.schema_version !== 3 || envelope.supported !== true) return fallback('unsupported');
         var plan = envelope.plan;
-        if (!plan || typeof plan !== 'object' || plan.schema_version !== 2) return fallback('plan-invalid');
+        if (!plan || typeof plan !== 'object' || plan.schema_version !== 3) return fallback('plan-invalid');
         if (!plan.novel || Number(plan.novel.id) !== novelId) return fallback('novel-mismatch');
         if (expectedRevision != null && plan.novel.revision !== expectedRevision) return fallback('revision-mismatch');
         var engine = plan.engine;
-        if (!engine || engine.abi_version !== 1 || engine.schema_version !== 2) return fallback('engine-mismatch');
+        if (!engine || engine.abi_version !== 2 || engine.schema_version !== 3) return fallback('engine-mismatch');
         if (!isHex64(engine.build_id) || !isHex64(engine.wasm_sha256) || !isHex64(engine.loader_sha256)) return fallback('engine-mismatch');
         if (typeof engine.wasm_url !== 'string' || !engine.wasm_url) return fallback('engine-mismatch');
         if (!Array.isArray(plan.inputs)) return fallback('plan-invalid');

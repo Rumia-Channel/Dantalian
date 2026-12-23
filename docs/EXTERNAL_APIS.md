@@ -125,7 +125,7 @@ NDL / Open Library には表紙画像が含まれないため、商品ページ�
 - **同一サイト Cookie**: ローカル Native 同士を連携する場合は、両方 `127.0.0.1` または両方 `localhost` で開いてください。
 - **対象作品の絞り込み**: タグ条件は narou.rs 側のクエリ（`/api/read/v1/novels` の `tag` / `not_tag` パラメータ）で絞り込みます。条件行ごとに 1 クエリを発行し、作品 ID の和集合を表示します（全件取得は行いません）。`narou.use_favorites` のお気に入りタグは 1 タグ 1 条件の OR として追加されます。タグの照合は完全一致です。この絞り込みには繰り返し `tag` / `not_tag` を解釈できる narou.rs（0.6.14 以降相当）が必要で、古い narou.rs では `|` を含む候補や除外が効かず結果が空になります。表紙は空欄とし、著者名で通常書籍と同じグループに表示します。
 - **ブラウザ EPUB 変換**: `narou.browser_epub=true` かつ接続がオンラインのとき、キャッシュミスした作品の EPUB は利用者のブラウザ内で次のように生成されます。
-  - ブラウザが narou.rs の `{api_base}/novels/{id}/browser-epub/plan` を取得し、ローカルの `epub_wasm` ローダーと plan の `wasm_url` から取得・SHA-256 検証した wasm を Dedicated Worker で実行します。
+  - ブラウザが narou.rs の `{api_base}/novels/{id}/browser-epub/plan` を取得し、ローカルの `epub_wasm` ローダーと plan の `wasm_url` から取得・SHA-256 検証した wasm を Dedicated Worker で実行します。plan は schema 3 / ABI 2 対応の narou.rs と Dantalian の epub_wasm が必要です。仮想小説のメンバー順 plan は TOC・挿絵候補などのメタデータだけを返し、wasm が本文取得時に挿絵エイリアスを初出順で割り当てます（narou.rs 側の S3 マニフェストキャッシュは透過的に利用されます）。
   - 本文セクション・挿絵は narou.rs が発行した短期限の presigned S3 GET URL から直接取得し、AozoraEpub3_Lite + 本文コンバーターで EPUB を組み立てます。キャッシュ済み `novel.txt` の有無や独自 EPUB 順・仮想小説かどうかでは制限されません。
   - 認証エラー (401/403) は既存のエラー導線へ伝え、それ以外の未対応 plan・エンジン不一致・ネットワーク/CORS・変換失敗・生成物の読み込み失敗は従来の `/api/narou/novels/{id}/epub`（Worker EPUB）へ自動フォールバックします。キャッシュヒット時は plan/wasm/S3 を取得しません。
   - 有効化には Dantalian の `narou.browser_epub` に加え、narou.rs 側の GPL 版 Worker に `epub_wasm` が含まれること、narou.rs Web UI「設定 → Global」の `convert.browser-epub` が有効（既定 ON）なこと、narou.rs の `external-api.allowed-origins` に Dantalian の Origin が含まれること、S3 バケット CORS が GET/HEAD を許可していることが必要です。

@@ -1,15 +1,15 @@
 {
-  "schema_version": 2,
-  "abi_version": 1,
-  "build_id": "bc9c8c4fd05f04c32ceee9b51389dc255e27622f1f176769a7297fc0c3ad78f2",
+  "schema_version": 3,
+  "abi_version": 2,
+  "build_id": "b542f52fbd248aa3dd52259f38482b77912d19836ad541a5846c7fc119efb1ec",
   "files": {
     "epub_wasm.js": {
-      "sha256": "a9464388a7c1190e314eb0de5f50954f16c933af86fcd75e713e5331ed415b0e",
+      "sha256": "e7b1a376c834045c885953bd1377707168cd0800c43eba4a108895510ac5920b",
       "size": 19994
     },
     "epub_wasm_bg.wasm": {
-      "sha256": "bd99fcc86ae7d6d606517e5659c8e91ec339d22e46d99b8ca55176f0975f5e8d",
-      "size": 7267844
+      "sha256": "2414f9f06d3feba582986942fc5c7f1147b078daf2ef5fc830569ebad846b3a1",
+      "size": 7308746
     }
   }
 }
