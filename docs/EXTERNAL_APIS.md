@@ -116,7 +116,7 @@ NDL / Open Library には表紙画像が含まれないため、商品ページ�
 | --- | --- | --- |
 | `narou.url` | ブラウザから到達できる narou.rs の HTTPS URL（Native ループバックのみ HTTP 可、パス接頭辞可） | 空（無効） |
 | `narou.use_favorites` | narou.rs のお気に入りタグを対象に含めるか | `true` |
-| `narou.browser_epub` | ブラウザ EPUB 変換を使うか（`true` / `false`）。Dantalian のサーバー側 DB の `settings` に保存され、`GET /api/narou/connection` の `browser_epub` でブラウザへ返る。Native / Worker 共通 | `false` |
+| `narou.browser_epub` | ブラウザ EPUB 変換を使うか（`true` / `false`）。Dantalian のサーバー側 DB の `settings` に保存され、`GET /api/narou/connection` の `browser_epub` でブラウザへ返る。管理画面でチェックを切り替えると単独で `PUT /api/settings` へ保存され、すべてのブラウザ・端末で共有される。Native / Worker 共通 | `false` |
 | `narou.tags` | 対象タグの条件の JSON 配列（UI では 1 行に 1 条件）。行どうしは OR、行の中の空白区切りは AND、`|` は OR、先頭の `-` は除外。空白を含むタグは `"..."` で囲む | `[]` |
 
 ### 動作・制約

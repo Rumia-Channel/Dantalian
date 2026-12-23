@@ -25,7 +25,7 @@
                     <div class="settings-form-row">
                         <label class="settings-form-label"><input id="narou-browser-epub" type="checkbox" ${settings["narou.browser_epub"] === "true" ? "checked" : ""}> ブラウザで EPUB を組み立てて閲覧する（ブラウザ変換）</label>
                     </div>
-                    <div class="settings-note">ブラウザ変換は既定でオフです。有効にすると、作品を開くときに narou.rs の plan API と GPL 版 epub_wasm（AozoraEpub3_Lite + 本文コンバーター）を使って、利用者のブラウザ内で EPUB を作成します。narou.rs 側の Web UI「設定 → Global」の <code>convert.browser-epub</code> が有効で、GPL 版 Worker と CORS（Dantalian のオリジンと S3）が設定済みのときだけ動作し、未対応の作品・環境では従来の narou.rs EPUB に自動でフォールバックします。この設定は Dantalian のサーバー側に保存されます。ブラウザ変換には GPL-3.0-only の epub_wasm を使用します（<a href="/licenses/narou-epub-wasm-LICENSE.md" target="_blank" rel="noopener noreferrer">ライセンス</a> / <a href="/licenses/narou-epub-wasm-SOURCE.txt" target="_blank" rel="noopener noreferrer">ソース情報</a>）。</div>
+                    <div class="settings-note">ブラウザ変換は既定でオフです。有効にすると、作品を開くときに narou.rs の plan API と GPL 版 epub_wasm（AozoraEpub3_Lite + 本文コンバーター）を使って、利用者のブラウザ内で EPUB を作成します。narou.rs 側の Web UI「設定 → Global」の <code>convert.browser-epub</code> が有効で、GPL 版 Worker と CORS（Dantalian のオリジンと S3）が設定済みのときだけ動作し、未対応の作品・環境では従来の narou.rs EPUB に自動でフォールバックします。この設定は Dantalian のサーバーに保存され、すべてのブラウザ・端末で共有されます（チェックを切り替えるとすぐにサーバーへ保存されます）。ブラウザ変換には GPL-3.0-only の epub_wasm を使用します（<a href="/licenses/narou-epub-wasm-LICENSE.md" target="_blank" rel="noopener noreferrer">ライセンス</a> / <a href="/licenses/narou-epub-wasm-SOURCE.txt" target="_blank" rel="noopener noreferrer">ソース情報</a>）。</div>
                     <div class="settings-form-row">
                         <label class="settings-form-label-inline" for="narou-tags">対象タグの条件<br>（1 行に 1 条件）</label>
                         <textarea id="narou-tags" class="form-input" rows="5" placeholder="sf ファンタジー&#10;恋愛|ラブコメ -r15&#10;-凍結">${escapeHtml(tags.join("\n"))}</textarea>
@@ -42,6 +42,15 @@
             const result = document.getElementById("narou-result");
             const urlInput = document.getElementById("narou-url");
             const openLink = document.getElementById("narou-open");
+            const browserEpubInput = document.getElementById("narou-browser-epub");
+            const controls = Array.from(form.elements);
+            let formSaving = false;
+            let browserEpubSave = null;
+            const syncDisabled = () => {
+                controls.forEach(control => {
+                    control.disabled = formSaving || (control === browserEpubInput && browserEpubSave !== null);
+                });
+            };
 
             // 「narou.rs を開く」リンクは入力中の接続先へ追従させる。
             const syncOpenLink = () => {
@@ -102,30 +111,64 @@
                 }
             }
 
+            // ブラウザ変換の有効/無効はサーバー設定。チェックの切り替えだけで
+            // 他のブラウザ・端末にも即時反映されるよう単独で保存する。
+            function saveBrowserEpubSetting() {
+                if (formSaving || browserEpubSave) return Promise.resolve();
+                const requested = browserEpubInput.checked;
+                const previous = !requested;
+                const operation = (async () => {
+                    result.textContent = "ブラウザ変換の設定をサーバーへ保存中…";
+                    try {
+                        const saved = await request("/api/settings", "PUT", { "narou.browser_epub": String(requested) });
+                        const stored = saved && typeof saved["narou.browser_epub"] === "string"
+                            ? saved["narou.browser_epub"]
+                            : String(requested);
+                        browserEpubInput.checked = stored === "true";
+                        result.textContent = browserEpubInput.checked
+                            ? "ブラウザ変換をサーバーに保存しました（すべてのブラウザ・端末で有効になります）。"
+                            : "ブラウザ変換をサーバーに保存しました（無効にしました。すべてのブラウザ・端末で反映されます）。";
+                    } catch (error) {
+                        browserEpubInput.checked = previous;
+                        result.textContent = `ブラウザ変換の設定を保存できませんでした: ${error.message}`;
+                    }
+                })();
+                browserEpubSave = operation;
+                syncDisabled();
+                return operation.finally(() => {
+                    if (browserEpubSave === operation) browserEpubSave = null;
+                    syncDisabled();
+                });
+            }
+
             async function saveSettings() {
+                if (formSaving) return;
                 if (!form.reportValidity()) return;
-                const controls = Array.from(form.elements);
-                const values = {
-                    "narou.url": urlInput.value.trim(),
-                    "narou.tags": JSON.stringify([...new Set(document.getElementById("narou-tags").value.split(/\r?\n/).map(tag => tag.trim()).filter(Boolean))]),
-                    "narou.use_favorites": String(document.getElementById("narou-favorites").checked),
-                    "narou.browser_epub": String(document.getElementById("narou-browser-epub").checked),
-                };
-                controls.forEach(control => { control.disabled = true; });
-                result.textContent = "保存中…";
+                formSaving = true;
+                syncDisabled();
                 try {
+                    if (browserEpubSave) await browserEpubSave;
+                    const values = {
+                        "narou.url": urlInput.value.trim(),
+                        "narou.tags": JSON.stringify([...new Set(document.getElementById("narou-tags").value.split(/\r?\n/).map(tag => tag.trim()).filter(Boolean))]),
+                        "narou.use_favorites": String(document.getElementById("narou-favorites").checked),
+                        "narou.browser_epub": String(browserEpubInput.checked),
+                    };
+                    result.textContent = "保存中…";
                     await request("/api/settings", "PUT", values);
                     syncOpenLink();
                     await checkConnection();
                 } catch (error) {
                     result.textContent = error.message;
                 } finally {
-                    controls.forEach(control => { control.disabled = false; });
+                    formSaving = false;
+                    syncDisabled();
                 }
             }
 
             form.addEventListener("submit", event => { event.preventDefault(); void saveSettings(); });
             document.getElementById("narou-check").addEventListener("click", () => { void checkConnection(); });
+            browserEpubInput.addEventListener("change", () => { void saveBrowserEpubSetting(); });
         } catch (error) {
             container.textContent = error.message;
             const retry = document.createElement("button");

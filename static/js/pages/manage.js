@@ -124,7 +124,7 @@ function renderManageTemplate(root) {
 
                 <section aria-labelledby="narou-settings-title">
                     <h3 id="narou-settings-title" class="manage-panel-title">Web 小説（narou.rs）</h3>
-                    <p>ブラウザが narou.rs へ直接アクセスして書誌情報を取得し、通常の一覧に混ぜて表示します。Dantalian のサーバー（DB・ファイル・S3）には書誌情報・EPUB を保存せず、接続先・対象タグだけをこの欄で管理します。EPUB だけは下の設定に従ってこのブラウザ内へキャッシュします（既定 512 MiB、容量 0 で無効）。</p>
+                    <p>ブラウザが narou.rs へ直接アクセスして書誌情報を取得し、通常の一覧に混ぜて表示します。Dantalian のサーバー（DB・ファイル・S3）には書誌情報・EPUB を保存しません。接続先・対象タグ・お気に入り設定・ブラウザ変換の有効/無効は Dantalian のサーバーに保存され、すべてのブラウザ・端末で共有されます。EPUB だけは下の設定に従ってこのブラウザ内へキャッシュします（既定 512 MiB、容量 0 で無効）。</p>
                     <div id="narou-settings"></div>
                 </section>
                 <div id="settings-form"></div>
