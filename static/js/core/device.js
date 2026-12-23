@@ -52,6 +52,11 @@
         return number !== null && number > 0 ? number : null;
     }
 
+    function largestPositive(...values) {
+        const valid = values.map(positiveNumber).filter((value) => value !== null);
+        return valid.length > 0 ? Math.max(...valid) : null;
+    }
+
     function booleanOrNull(value) {
         return typeof value === "boolean" ? value : null;
     }
@@ -102,6 +107,8 @@
             viewportHeight: positiveNumber(win.innerHeight),
             documentWidth: positiveNumber(docEl.clientWidth),
             documentHeight: positiveNumber(docEl.clientHeight),
+            bodyWidth: positiveNumber(safeGet(() => doc.body.clientWidth, null)),
+            bodyHeight: positiveNumber(safeGet(() => doc.body.clientHeight, null)),
             visualViewportWidth: positiveNumber(visual.width),
             visualViewportHeight: positiveNumber(visual.height),
             visualViewportScale: positiveNumber(visual.scale),
@@ -172,16 +179,15 @@
     }
 
     function viewportMetrics(env) {
-        const width = positiveNumber(env.viewportWidth)
-            || positiveNumber(env.documentWidth)
-            || positiveNumber(env.visualViewportWidth)
-            || positiveNumber(env.screenWidth);
-        const height = positiveNumber(env.viewportHeight)
-            || positiveNumber(env.documentHeight)
-            || positiveNumber(env.visualViewportHeight)
-            || positiveNumber(env.screenHeight);
+        // desktop-site 表示では documentElement.clientWidth が視覚幅しか返さないことがある。
+        // innerWidth・レイアウト済み body・visualViewport を含めた最大値をレイアウト幅とする。
+        const rawShape = screenShape(env);
+        const width = largestPositive(env.documentWidth, env.bodyWidth, env.viewportWidth, env.visualViewportWidth)
+            || rawShape.shortest;
+        const height = largestPositive(env.documentHeight, env.bodyHeight, env.viewportHeight, env.visualViewportHeight)
+            || rawShape.longest;
         let orientation = "unknown";
-        if (width && height) orientation = width >= height ? "landscape" : "portrait";
+        if (width && height) orientation = width > height ? "landscape" : "portrait";
         else {
             const type = lower(env.orientationType);
             if (type.startsWith("landscape")) orientation = "landscape";
@@ -202,18 +208,63 @@
     function classifyDeviceEnvironment(environment, options = {}) {
         const env = environment && typeof environment === "object" ? environment : {};
         const media = env.media && typeof env.media === "object" ? env.media : {};
-        const shape = screenShape(env);
+        const rawShape = screenShape(env);
         const inputInfo = classifyInput(env);
         const viewport = viewportMetrics(env);
         const displayMode = displayModeOf(env);
         const override = normalizeDeviceOverride(options.override);
         const ua = lower(env.userAgent);
-        const mobileToken = ua.includes("mobile");
+        const mobileToken = /(^|[^a-z])mobile\b/.test(ua);
         const uaMobile = booleanOrNull(env.userAgentDataMobile);
+        const mobile = uaMobile === true || mobileToken;
+        const pointerCoarse = media.pointerCoarse === true;
+        const pointerFine = media.pointerFine === true;
+        const installed = displayMode === "standalone" || displayMode === "fullscreen"
+            || displayMode === "minimal-ui" || env.iosStandalone === true;
+        const dpr = positiveNumber(env.devicePixelRatio);
+        // Android の desktop-site 表示や Edge 系 PWA は、画面情報に端末ピクセル数や
+        // 仮想デスクトップ幅を返すことがある。レイアウト畳み込み前の情報で OS の
+        // 手掛かりを確認し、phone と判断できる場合だけ screen.* を CSS px に正規化する。
+        const preliminaryOs = detectReportedOs(env, rawShape, inputInfo.touchCapable);
+        const mobileLike = ["android", "ios", "ipados"].includes(preliminaryOs) || mobile
+            || (pointerCoarse && !pointerFine && dpr !== null && dpr >= 2.5);
+        const rawScreenWidth = positiveNumber(env.screenWidth);
+        const rawScreenHeight = positiveNumber(env.screenHeight);
+        let screenWidth = rawScreenWidth;
+        let screenHeight = rawScreenHeight;
+        let screenNormalization = "css";
+        const estimatedShortSide = rawShape.shortest && dpr ? rawShape.shortest / dpr : null;
+        if (rawShape.shortest && rawShape.shortest >= 600 && inputInfo.touchCapable && dpr && dpr >= 1.5
+            && mobileLike && estimatedShortSide !== null && estimatedShortSide >= 220 && estimatedShortSide < 600) {
+            const layoutShort = viewport.width && viewport.height ? Math.min(viewport.width, viewport.height) : null;
+            // レイアウト幅より大きい screen.* は、実端末ピクセルか仮想デスクトップ幅のどちらか。
+            const rawIsInflated = Boolean(layoutShort) && rawShape.shortest > layoutShort * 1.1;
+            const layoutIsAlreadyPhoneSized = Boolean(layoutShort) && layoutShort < 600;
+            // DPR が高いのに 1000px 以上ある場合も、レイアウト幅まで端末ピクセルで埋まっている。
+            const rawLooksLikeLargeDevicePixels = rawShape.shortest >= 1000 && dpr >= 2.5;
+            // インストール済み PWA は仮想デスクトップ幅 (945〜980px 前後) を screen.* に返すことがある。
+            const looksLikeInstalledVirtualScreen = installed && pointerCoarse && !pointerFine
+                && dpr >= 2.5 && rawShape.shortest >= 900 && Boolean(layoutShort) && rawShape.shortest <= layoutShort * 1.1;
+            if (rawIsInflated && layoutIsAlreadyPhoneSized) {
+                // レイアウト幅が既に物理 phone 幅。二重に縮小せず、その幅へ比率を合わせる。
+                const factor = layoutShort / rawShape.shortest;
+                screenWidth = rawScreenWidth * factor;
+                screenHeight = rawScreenHeight * factor;
+                screenNormalization = "layout-viewport";
+            } else if (rawIsInflated || rawLooksLikeLargeDevicePixels) {
+                screenWidth = rawScreenWidth / dpr;
+                screenHeight = rawScreenHeight / dpr;
+                screenNormalization = "device-pixels";
+            } else if (looksLikeInstalledVirtualScreen) {
+                screenWidth = rawScreenWidth / dpr;
+                screenHeight = rawScreenHeight / dpr;
+                screenNormalization = "installed-virtual-screen";
+            }
+        }
+        const shape = screenShape({ screenWidth, screenHeight });
         const reportedOs = detectReportedOs(env, shape, inputInfo.touchCapable);
         // 画面は CSS px。DPR・表示モード・主ポインターの変化では端末を切り替えない。
         const smallTouch = inputInfo.touchCapable && shape.shortest && shape.shortest < 600;
-        const mobile = uaMobile === true || mobileToken;
         let device = "unknown";
         let confidence = "low";
         const reasons = [];
@@ -229,10 +280,12 @@
             else if (smallTouch) detect("smartphone", "medium", "Android + small touchscreen");
             else if (shape.shortest >= 600 || uaMobile === false)
                 detect("tablet", "medium", "Android without mobile token + screen/CH");
+        } else if (smallTouch || (mobile && inputInfo.touchCapable)) {
+            detect("smartphone", "medium", smallTouch
+                ? (installed ? "compact touch screen in installed display mode" : "small touchscreen")
+                : "mobile hints + touch");
         } else if (["windows", "macos", "chromeos"].includes(reportedOs) && !mobile) {
             detect("desktop", "high", `${reportedOs} without mobile hints`);
-        } else if (smallTouch || (mobile && inputInfo.touchCapable)) {
-            detect("smartphone", "medium", smallTouch ? "small touchscreen" : "mobile hints + touch");
         } else if (reportedOs === "linux" && (inputInfo.fineCapable || shape.form === "large")) {
             detect("desktop", "medium", "Linux + fine pointer or large display");
         }
@@ -251,11 +304,21 @@
         }
 
         const profile = override === "auto" ? device : override;
-        const screenWidth = positiveNumber(env.screenWidth);
-        const width = positiveNumber(env.documentWidth) || viewport.width;
+        const width = viewport.width;
         // 仮想幅を補正する場合、文字だけでなく全ブレークポイントも同じ幅で判定する。
-        const scaled = profile === "smartphone" && screenWidth && screenWidth < 600 && width > screenWidth * 1.1;
-        const uiScale = scaled ? Math.min(3, width / screenWidth) : 1;
+        // 物理幅は現在の向きに合わせ、正規化後の画面短辺・長辺から求める。
+        // screen.orientation が取れない環境ではレイアウト寸法で代用するが、
+        // ソフトウェアキーボードで viewport 高さだけが短辺未満に縮んだ場合は
+        // 横向きと誤認しない（desktop-site 表示の縦持ちを維持する）。
+        const orientationType = lower(env.orientationType);
+        let layoutLandscape = width && viewport.height ? width > viewport.height : false;
+        if (orientationType.startsWith("landscape")) layoutLandscape = true;
+        else if (orientationType.startsWith("portrait")) layoutLandscape = false;
+        else if (layoutLandscape && rawShape.shortest && viewport.height < rawShape.shortest) layoutLandscape = false;
+        const physicalLayoutWidth = shape.shortest ? (layoutLandscape ? shape.longest : shape.shortest) : null;
+        const scaled = profile === "smartphone" && shape.shortest && shape.shortest < 600
+            && physicalLayoutWidth && width > physicalLayoutWidth * 1.1;
+        const uiScale = scaled ? Math.min(3, width / physicalLayoutWidth) : 1;
         const effectiveWidth = width && width / uiScale;
         const fits = (query, rem) => scaled || query == null
             ? effectiveWidth != null && effectiveWidth <= rem * 16
@@ -279,6 +342,11 @@
             confidence,
             reasons,
             override,
+            screenNormalization,
+            screenShortest: shape.shortest,
+            rawScreenShortest: rawShape.shortest,
+            layoutWidth: width,
+            physicalLayoutWidth,
             evidence: {
                 effectiveWidth,
                 narrow,

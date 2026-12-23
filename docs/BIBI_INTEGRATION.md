@@ -6,8 +6,8 @@ Dantalian における電子書籍リーダー [Bibi](https://github.com/Rumia-C
 
 ## 1. 対象バージョンと役割分担
 
-- **Bibi バージョン**: **2.4.5**（リポジトリ・commit・`bun.lock` / `LICENSE` の SHA-256・`sourceDateEpoch`・Node/Bun バージョンの正本は [`bibi.lock.json`](../bibi.lock.json)）
-- **連携 API**: `schemaVersion: 1` の位置 API およびホスト限定シリーズ間ナビゲーション API（[Bibi 日本語仕様書](https://github.com/Rumia-Channel/bibi/blob/v2.4.5/HOST_SERIES_NAVIGATION_ja.md)）
+- **Bibi バージョン**: **2.4.6**（リポジトリ・commit・`bun.lock` / `LICENSE` の SHA-256・`sourceDateEpoch`・Node/Bun バージョンの正本は [`bibi.lock.json`](../bibi.lock.json)）
+- **連携 API**: `schemaVersion: 1` の位置 API およびホスト限定シリーズ間ナビゲーション API（[Bibi 日本語仕様書](https://github.com/Rumia-Channel/bibi/blob/v2.4.6/HOST_SERIES_NAVIGATION_ja.md)）
 - **対応フォーマット**: EPUB・PDF・画像 ZIP（PNG / JPEG / GIF / WebP / AVIF / BMP を自然順・サブフォルダ順で描画）
 
 | コンポーネント | 責務 |
@@ -27,7 +27,7 @@ Dantalian における電子書籍リーダー [Bibi](https://github.com/Rumia-C
 # 1. 固定リファレンスをクリーンに取得・ビルド
 git clone --config core.autocrlf=false https://github.com/Rumia-Channel/bibi.git .tmp/bibi-source
 cd .tmp/bibi-source
-git checkout --detach v2.4.5
+git checkout --detach v2.4.6
 bun install --frozen-lockfile
 bun test
 bun run build
@@ -52,7 +52,7 @@ node scripts/import_bibi.mjs --verify
   - ホスト専用エントリページ `dantalian.html`（キャッシュ・読書設定・narou 拡張を読み込み、preset `dantalian` を固定）
 - **CI パイプライン**: [`.github/workflows/build.yml`](../.github/workflows/build.yml) の `bibi` ジョブが成果物（`bibi-reader`）を 1 度だけビルドし、Native / Worker の各ジョブが同一成果物を検証して組み込みます。
 - **Linux 環境での縦書きフォント**: 縦書き漢字の送りが崩れないよう、Linux ブラウザ検証時は `fonts-noto-cjk` 等を導入します（`scripts/install_ci_fonts.mjs`）。
-- **WebKit の検証環境**: Bibi 2.4.5 の `test:browser` は iPad PWA 回帰を WebKit で実行します。Chromium だけでなく WebKit と OS 依存パッケージもインストールします。
+- **WebKit の検証環境**: Bibi 2.4.6 の `test:browser` は iPad PWA 回帰を WebKit で実行します。Chromium だけでなく WebKit と OS 依存パッケージもインストールします。
 
 ### `bibi.lock.json` 更新時の注意
 
@@ -85,6 +85,11 @@ git -C .tmp/bibi-source cat-file blob HEAD:LICENSE | sha256sum
 - **iPad の standalone PWA・ページ表示**では、ブラウザが認識した `click` と `pointerup` の座標でタップを処理します。開始座標のずれをページ送り・巻間移動のスワイプと誤認しないよう、この条件ではスワイプ操作を無効にします。左右タップ・中央メニュー・本文リンク・文字選択は維持します。通常の Safari タブ、PC、スクロール表示は対象外です。
 - **リフロー本文と固定画像が混在する EPUB**では、左右の見開き指定を同じ spread に結合するのは両方が固定レイアウトの場合だけです。クレジット本文と挿絵の誤結合や、画像への二重の位置補正による画面外へのはみ出しを防ぎます。
 - これらは Bibi 2.3.7 の変更であり、Dantalian のプリセット・位置 API・シリーズナビゲーション API の変更は不要です。
+
+### Android Edge PWA の phone 判定
+
+- Android の desktop-site 表示や Edge 系 PWA では、`documentElement.clientWidth` がズームアウト後の視覚幅しか返さず、`screen.width` に端末ピクセル数や仮想デスクトップ幅が入ることがあります。Bibi 2.4.6 は `innerWidth`・レイアウト済み `body`・`visualViewport` を含む最大値をレイアウト幅とし、DPR と端末形状から `screen.*` を CSS px へ正規化します。
+- [`static/js/core/device.js`](../static/js/core/device.js) も同じ正規化を行い、SPA の phone 向け文字サイズ（`--phone-font-size`）とビューポート段階を Bibi の読書ページと揃えます。通常のスマートフォン・タブレット・デスクトップの判定は変わりません。
 
 ### PDF・画像 ZIP の既定読み方向
 
