@@ -14,6 +14,7 @@ export async function createNdlFixture() {
   const events = [];
   let active = 0;
   let maximumActive = 0;
+  let authorityRateLimited = false;
   const outbound = async (request, response) => {
     const url = new URL(request.url, `http://${request.headers.host}`);
     assert.ok(["ndlsearch.ndl.go.jp", "id.ndl.go.jp", "openlibrary.org"].includes(url.hostname), `Unexpected external request: ${url}`);
@@ -28,6 +29,7 @@ export async function createNdlFixture() {
     let xml = empty;
     let status = 200;
     let stalled = false;
+    let retryAfter;
     if (event.kind === "sru") {
       // Deliberately no automatic 10/13 conversion: some NDL records need an explicit alternate ISBN.
       const terms = [...url.searchParams.get("query").matchAll(/isbn="([0-9X]+)"/g)].map(match => match[1]);
@@ -58,6 +60,20 @@ export async function createNdlFixture() {
       } else if (terms.includes("9780306406164") || terms.includes("0306406160")) {
         status = 502;
         xml = "bad gateway";
+      } else if (terms.includes("9780000000040")) {
+        status = 429;
+        xml = "rate limited";
+        retryAfter = "120";
+      } else if (terms.includes("9780000000057")) {
+        status = 429;
+        xml = "rate limited";
+      } else if (terms.includes("9780000000071")) {
+        authorityRateLimited = true;
+        xml = book("Authority rate limited");
+      } else if (terms.includes("9780000000064")) {
+        xml = book("Should not be fetched while cooling down", true);
+      } else if (terms.includes("9780000000088")) {
+        xml = book("Blocked by authority cooldown", true);
       }
     } else if (event.kind === "open_library") {
       assert.equal(url.pathname, "/search.json");
@@ -79,12 +95,21 @@ export async function createNdlFixture() {
       const form = new URLSearchParams(body);
       assert.equal(url.pathname, "/auth/ndla/sparql");
       assert.equal(form.get("format"), "json");
-      xml = JSON.stringify({ results: { bindings: [
-        { slot: { type: "typed-literal", value: "0" }, id: { type: "uri", value: "http://id.ndl.go.jp/auth/entity/00046801" } },
-      ] } });
+      if (authorityRateLimited) {
+        authorityRateLimited = false;
+        status = 429;
+        xml = "rate limited";
+        retryAfter = "25";
+      } else {
+        xml = JSON.stringify({ results: { bindings: [
+          { slot: { type: "typed-literal", value: "0" }, id: { type: "uri", value: "http://id.ndl.go.jp/auth/entity/00046801" } },
+        ] } });
+      }
     }
     event.status = status;
-    response.writeHead(status, { "content-type": event.kind === "sru" ? "application/xml" : "application/json" });
+    const headers = { "content-type": event.kind === "sru" ? "application/xml" : "application/json" };
+    if (retryAfter) headers["retry-after"] = retryAfter;
+    response.writeHead(status, headers);
     const split = Math.floor(xml.length / 2);
     response.write(xml.slice(0, split));
     if (stalled) return;
@@ -124,7 +149,7 @@ export async function createNdlFixture() {
           method: "POST", headers: { "content-type": "application/json" },
           body: JSON.stringify({ isbn, cover_url: "fixture.jpg" }),
         });
-        return { status: response.status, body: await response.json() };
+        return { status: response.status, body: await response.json(), retryAfter: response.headers.get("retry-after") };
       },
       async close() { await mf.dispose(); },
     };
