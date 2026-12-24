@@ -361,10 +361,15 @@ async fn create_body(
             };
             let mut amazon_title = None;
             if candidates.is_empty() {
-                amazon_title = amazon_api::lookup_amazon_title_for_jan(jan)
-                    .await
-                    .ok()
-                    .flatten();
+                amazon_title = match amazon_api::lookup_amazon_title_for_jan(jan).await {
+                    Ok(title) => title,
+                    Err(error) => {
+                        worker::console_warn!(
+                            "Amazon title lookup failed; continuing with MusicBrainz fallback: {error}"
+                        );
+                        None
+                    }
+                };
                 if let Some(title) = amazon_title.as_deref() {
                     candidates = musicbrainz_api::lookup_cd_candidates_by_title(title)
                         .await

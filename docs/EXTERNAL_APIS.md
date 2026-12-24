@@ -84,7 +84,8 @@ NDL / Open Library には表紙画像が含まれないため、商品ページ�
    1. `img#landingImage` の `data-old-hires`
    2. `img#landingImage` の `data-a-dynamic-image`（JSON キーのうち文字列長が最長のもの）
    3. `img#imgBlkFront` の `src`
-4. **保存**: SHA3-256（URL-safe Base64）+ 拡張子（`Content-Type` から判定）で保存し、既存ファイルがあれば再ダウンロードをスキップします。
+4. **人間確認・CAPTCHA ページの検出**: 検索結果や商品詳細の代わりに返される anti-bot ページ（`checkpointForm`・`/checkpoint/validate`・`continueCheck` 等を持つチェックボックス式の人間確認ページ、`/errors/validateCaptcha`・`captchacharacters` 等を持つ CAPTCHA ページ）を検出した場合、その応答を商品データとして解釈せず、Amazon の取得処理を直ちに中止します（Native / Worker 共通）。チェックボックスの操作やフォームの自動送信、CAPTCHA の解読は行わず、別の検索 URL・別の商品候補・年齢確認後の再取得・IPv4 フォールバック・遅延リトライも発行しません。この場合、Amazon 由来の補完情報（表紙・説明・発売日・CD タイトル）だけを諦め、NDL / Open Library / MusicBrainz / Discogs 等から取得済みの書誌・カバーはそのまま登録します。商品情報を 1 つも含まない詳細応答も有効な商品として扱いません。
+5. **保存**: SHA3-256（URL-safe Base64）+ 拡張子（`Content-Type` から判定）で保存し、既存ファイルがあれば再ダウンロードをスキップします。表紙 URL が画像以外（HTML の確認ページ等）を返した場合は保存しません。
 
 ---
 

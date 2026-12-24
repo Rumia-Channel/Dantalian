@@ -1,14 +1,57 @@
-use crate::amazon::{self, AmazonInfo};
+use crate::amazon::{self, AmazonChallenge, AmazonInfo};
 use base64::Engine;
 use reqwest::Client;
 use sha3::{Digest, Sha3_256};
 use tracing::{debug, warn};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AmazonError {
+    Challenge(AmazonChallenge),
+    Request(String),
+}
+
+impl AmazonError {
+    pub fn is_challenge(&self) -> bool {
+        matches!(self, Self::Challenge(_))
+    }
+}
+
+impl std::fmt::Display for AmazonError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Challenge(challenge) => write!(formatter, "{challenge}; stopped Amazon lookup"),
+            Self::Request(message) => formatter.write_str(message),
+        }
+    }
+}
 
 fn amazon_request(client: &Client, url: &str) -> reqwest::RequestBuilder {
     client
         .get(url)
         .header("User-Agent", ua_generator::ua::spoof_ua())
         .header("Accept-Language", "ja-JP,ja;q=0.9,en-US;q=0.8,en;q=0.7")
+}
+
+async fn fetch_amazon_html(client: &Client, url: &str, label: &str) -> Result<String, AmazonError> {
+    let response = amazon_request(client, url)
+        .send()
+        .await
+        .map_err(|error| AmazonError::Request(format!("{label} request failed: {error}")))?;
+    let status = response.status();
+    let body = response
+        .text()
+        .await
+        .map_err(|error| AmazonError::Request(format!("{label} read failed: {error}")))?;
+    if let Some(challenge) = amazon::detect_amazon_challenge(&body) {
+        return Err(AmazonError::Challenge(challenge));
+    }
+    if !status.is_success() {
+        return Err(AmazonError::Request(format!(
+            "{label} returned HTTP {}",
+            status.as_u16()
+        )));
+    }
+    Ok(body)
 }
 
 async fn download_cover(client: &Client, url: &str, images_dir: &str) -> Result<String, String> {
@@ -23,6 +66,12 @@ async fn download_cover(client: &Client, url: &str, images_dir: &str) -> Result<
         .await
         .map_err(|e| format!("Cover download failed: {}", e))?;
 
+    if !response.status().is_success() {
+        return Err(format!(
+            "Cover download returned HTTP {}",
+            response.status().as_u16()
+        ));
+    }
     let content_type = response
         .headers()
         .get("content-type")
@@ -30,7 +79,16 @@ async fn download_cover(client: &Client, url: &str, images_dir: &str) -> Result<
         .unwrap_or("image/jpeg")
         .to_string();
 
-    let ext = match content_type.as_str() {
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if !mime.starts_with("image/") {
+        return Err(format!("Unexpected cover content type: {content_type}"));
+    }
+    let ext = match mime.as_str() {
         "image/png" => "png",
         "image/webp" => "webp",
         "image/avif" => "avif",
@@ -76,67 +134,46 @@ async fn fetch_amazon_detail_info(
     client: &Client,
     lookup_key: &str,
     detail_url: &str,
-) -> Result<AmazonInfo, String> {
+) -> Result<AmazonInfo, AmazonError> {
     debug!(key = %lookup_key, "Amazon detail: {}", detail_url);
-    let detail_body = amazon_request(client, detail_url)
-        .send()
-        .await
-        .map_err(|e| format!("Amazon detail request failed: {}", e))?
-        .text()
-        .await
-        .map_err(|e| format!("Amazon detail read failed: {}", e))?;
-
-    let detail_body = if amazon::needs_black_curtain_eligibility(&detail_body) {
+    let mut detail_body = fetch_amazon_html(client, detail_url, "Amazon detail").await?;
+    if amazon::needs_black_curtain_eligibility(&detail_body) {
         debug!(key = %lookup_key, "Amazon black-curtain detected, confirming age eligibility");
         let eligibility_url = amazon::black_curtain_eligibility_url(detail_url);
-        amazon_request(client, &eligibility_url)
-            .send()
-            .await
-            .map_err(|e| format!("Amazon age eligibility request failed: {}", e))?
-            .text()
-            .await
-            .map_err(|e| format!("Amazon age eligibility read failed: {}", e))?;
-
-        amazon_request(client, detail_url)
-            .send()
-            .await
-            .map_err(|e| format!("Amazon detail retry failed: {}", e))?
-            .text()
-            .await
-            .map_err(|e| format!("Amazon detail retry read failed: {}", e))?
-    } else {
-        detail_body
-    };
+        fetch_amazon_html(client, &eligibility_url, "Amazon age eligibility").await?;
+        detail_body = fetch_amazon_html(client, detail_url, "Amazon detail retry").await?;
+    }
 
     tokio::task::spawn_blocking(move || parse_amazon_detail(&detail_body))
         .await
-        .map_err(|e| format!("Amazon detail parse panicked: {}", e))
+        .map_err(|e| AmazonError::Request(format!("Amazon detail parse panicked: {}", e)))
 }
 
 async fn lookup_amazon_info(
     client: &Client,
     lookup_key: &str,
     expected_isbn13: Option<&str>,
-) -> Result<AmazonInfo, String> {
+) -> Result<AmazonInfo, AmazonError> {
     const MAX_AMAZON_DETAIL_ATTEMPTS: usize = 12;
     let mut saw_product = false;
     let mut attempted_details = Vec::new();
     'search: for search_url in amazon::amazon_search_urls(&[lookup_key]) {
         debug!(key = %lookup_key, "Amazon search: {}", search_url);
-        let search_body = amazon_request(client, &search_url)
-            .send()
-            .await
-            .map_err(|e| format!("Amazon request failed: {}", e))?
-            .text()
-            .await
-            .map_err(|e| format!("Amazon read failed: {}", e))?;
+        let search_body = match fetch_amazon_html(client, &search_url, "Amazon search").await {
+            Ok(body) => body,
+            Err(error @ AmazonError::Challenge(_)) => {
+                warn!(key = %lookup_key, "Amazon search stopped: {}", error);
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
 
         let product_urls = tokio::task::spawn_blocking({
             let body = search_body;
             move || amazon::parse_amazon_search_results(&body)
         })
         .await
-        .map_err(|e| format!("Amazon search parse panicked: {}", e))?;
+        .map_err(|e| AmazonError::Request(format!("Amazon search parse panicked: {}", e)))?;
 
         for product_url in product_urls {
             let Some(detail_url) = amazon::amazon_detail_url(&product_url) else {
@@ -152,6 +189,10 @@ async fn lookup_amazon_info(
             saw_product = true;
             let info = match fetch_amazon_detail_info(client, lookup_key, &detail_url).await {
                 Ok(info) => info,
+                Err(error @ AmazonError::Challenge(_)) => {
+                    warn!(key = %lookup_key, "Amazon lookup stopped: {}", error);
+                    return Err(error);
+                }
                 Err(error) => {
                     warn!(key = %lookup_key, "Amazon detail lookup failed: {}", error);
                     continue;
@@ -170,11 +211,20 @@ async fn lookup_amazon_info(
     }
 
     if let Some(detail_url) = amazon::amazon_isbn_detail_url(lookup_key) {
-        if !attempted_details.iter().any(|url| url == &detail_url)
-            && let Ok(info) = fetch_amazon_detail_info(client, lookup_key, &detail_url).await
-            && amazon::amazon_info_is_acceptable(&info, expected_isbn13)
-        {
-            return Ok(info);
+        if !attempted_details.iter().any(|url| url == &detail_url) {
+            match fetch_amazon_detail_info(client, lookup_key, &detail_url).await {
+                Ok(info) if amazon::amazon_info_is_acceptable(&info, expected_isbn13) => {
+                    return Ok(info);
+                }
+                Ok(_) => {}
+                Err(error @ AmazonError::Challenge(_)) => {
+                    warn!(key = %lookup_key, "Amazon fallback lookup stopped: {}", error);
+                    return Err(error);
+                }
+                Err(error) => {
+                    warn!(key = %lookup_key, "Amazon fallback detail lookup failed: {}", error);
+                }
+            }
         }
     }
 
@@ -189,7 +239,7 @@ async fn lookup_amazon_cover(
     lookup_key: &str,
     images_dir: &str,
     expected_isbn13: Option<&str>,
-) -> Result<(Option<String>, Option<String>, Option<String>), String> {
+) -> Result<(Option<String>, Option<String>, Option<String>), AmazonError> {
     let amazon_info = lookup_amazon_info(client, lookup_key, expected_isbn13).await?;
     let metadata_verified = amazon::amazon_metadata_is_verified(&amazon_info, expected_isbn13);
     if !amazon::amazon_info_matches_isbn(&amazon_info, expected_isbn13) {
@@ -230,7 +280,7 @@ async fn lookup_amazon_cover(
         .await
         .map_err(|e| {
             warn!(key = %lookup_key, "Failed to download cover: {}", e);
-            e
+            AmazonError::Request(e)
         })?;
 
     Ok((Some(cover), description, publish_date))
@@ -242,51 +292,73 @@ pub(super) async fn fetch_amazon_cover_with_retry(
     images_dir: &str,
     log_label: &str,
     expected_isbn13: Option<&str>,
-) -> (Option<String>, Option<String>, Option<String>) {
+) -> Result<(Option<String>, Option<String>, Option<String>), AmazonError> {
     let delays: &[u64] = &[3, 5, 10];
-    let mut result: Option<(Option<String>, Option<String>, Option<String>)> = None;
+    let mut last_success: Option<(Option<String>, Option<String>, Option<String>)> = None;
+    let mut last_error: Option<AmazonError> = None;
     for key in lookup_keys {
-        result = lookup_amazon_cover(client, key, images_dir, expected_isbn13)
-            .await
-            .ok();
-        if result.as_ref().is_some_and(|(c, _, _)| c.is_some()) {
-            return result.unwrap();
-        }
-    }
-    for &delay in delays {
-        if result.as_ref().is_some_and(|(c, _, _)| c.is_some()) {
-            break;
-        }
-        warn!(key = %log_label, "Amazon cover fetch failed, retrying in {}s", delay);
-        tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
-        for key in lookup_keys {
-            result = lookup_amazon_cover(client, key, images_dir, expected_isbn13)
-                .await
-                .ok();
-            if result.as_ref().is_some_and(|(c, _, _)| c.is_some()) {
-                return result.unwrap();
+        match lookup_amazon_cover(client, key, images_dir, expected_isbn13).await {
+            Ok(result) if result.0.is_some() => return Ok(result),
+            Ok(result) => {
+                last_success = Some(result);
+                last_error = None;
+            }
+            Err(error @ AmazonError::Challenge(_)) => {
+                warn!(key = %log_label, "Amazon cover lookup stopped: {}", error);
+                return last_success.ok_or(error);
+            }
+            Err(error) => {
+                warn!(key = %log_label, "Amazon cover fetch failed: {}", error);
+                last_error = Some(error);
             }
         }
     }
-    result.unwrap_or((None, None, None))
+    for &delay in delays {
+        warn!(key = %log_label, "Amazon cover fetch failed, retrying in {}s", delay);
+        tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+        for key in lookup_keys {
+            match lookup_amazon_cover(client, key, images_dir, expected_isbn13).await {
+                Ok(result) if result.0.is_some() => return Ok(result),
+                Ok(result) => {
+                    last_success = Some(result);
+                    last_error = None;
+                }
+                Err(error @ AmazonError::Challenge(_)) => {
+                    warn!(key = %log_label, "Amazon cover retry stopped: {}", error);
+                    return last_success.ok_or(error);
+                }
+                Err(error) => {
+                    warn!(key = %log_label, "Amazon cover retry failed: {}", error);
+                    last_error = Some(error);
+                }
+            }
+        }
+    }
+    match (last_success, last_error) {
+        (Some(result), _) => Ok(result),
+        (None, Some(error)) => Err(error),
+        (None, None) => Ok((None, None, None)),
+    }
 }
 
 pub async fn lookup_amazon_cover_for_jan(
     client: &Client,
     jan: &str,
     images_dir: &str,
-) -> Option<String> {
+) -> Result<Option<String>, AmazonError> {
     let (cover, _, _) =
-        fetch_amazon_cover_with_retry(client, &[jan.to_string()], images_dir, jan, None).await;
-    cover
+        fetch_amazon_cover_with_retry(client, &[jan.to_string()], images_dir, jan, None).await?;
+    Ok(cover)
 }
 
-pub async fn lookup_amazon_title_for_jan(client: &Client, jan: &str) -> Option<String> {
-    lookup_amazon_info(client, jan, None)
-        .await
-        .ok()
-        .and_then(|info| info.title)
-        .filter(|title| !title.trim().is_empty())
+pub async fn lookup_amazon_title_for_jan(
+    client: &Client,
+    jan: &str,
+) -> Result<Option<String>, AmazonError> {
+    Ok(lookup_amazon_info(client, jan, None)
+        .await?
+        .title
+        .filter(|title| !title.trim().is_empty()))
 }
 
 #[cfg(test)]
@@ -314,7 +386,33 @@ fn amazon_cover_matches_expected_isbn(info: &AmazonInfo, expected: &str) -> bool
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_amazon_detail, parse_amazon_search_result};
+    use super::{AmazonError, parse_amazon_detail, parse_amazon_search_result};
+    use crate::amazon::AmazonChallenge;
+
+    fn serve_once(
+        status: &str,
+        content_type: &str,
+        body: &str,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind local test server");
+        let port = listener.local_addr().expect("local port").port();
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept test connection");
+            use std::io::{Read, Write};
+            let mut head = [0u8; 1024];
+            let _ = stream.read(&mut head);
+            stream.write_all(&response).expect("write response");
+        });
+        (
+            format!("http://127.0.0.1:{port}/gp/aw/d/4041164699"),
+            server,
+        )
+    }
 
     #[test]
     fn parses_release_date_from_amazon_detail_bullets() {
@@ -452,6 +550,51 @@ mod tests {
             "AVIF bytes must not be saved as .jpg: {filename}"
         );
         assert!(dir.join(&filename).is_file());
+        server.join().expect("test server finishes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn amazon_html_fetch_returns_challenge_error_even_for_error_status() {
+        let body = r#"<form method="POST" action="/checkpoint/validate" id="checkpointForm"><input type="checkbox" id="continueCheck" name="continueCheck"><input type="hidden" name="token" value="v1.test"></form>"#;
+        let (url, server) = serve_once("503 Service Unavailable", "text/html; charset=UTF-8", body);
+        let error = super::fetch_amazon_html(&reqwest::Client::new(), &url, "Amazon detail")
+            .await
+            .expect_err("challenge page must never be returned as product HTML");
+        assert_eq!(
+            error,
+            AmazonError::Challenge(AmazonChallenge::HumanVerification)
+        );
+        let message = error.to_string();
+        assert!(message.contains("human-verification checkpoint"));
+        assert!(!message.contains("v1.test"));
+        server.join().expect("test server finishes");
+    }
+
+    #[tokio::test]
+    async fn amazon_cover_download_rejects_html_challenge_without_writing_it() {
+        let body = r#"<form action="/checkpoint/validate" id="checkpointForm">私は人間です</form>"#;
+        let (url, server) = serve_once("200 OK", "text/html; charset=UTF-8", body);
+        let dir = std::env::temp_dir().join(format!(
+            "dantalian-amazon-html-cover-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create image directory");
+        let error = super::download_cover(
+            &reqwest::Client::new(),
+            &url,
+            dir.to_str().expect("temporary path is UTF-8"),
+        )
+        .await
+        .expect_err("HTML challenge must not be saved as a cover");
+        assert!(error.contains("Unexpected cover content type"), "{error}");
+        assert_eq!(
+            std::fs::read_dir(&dir)
+                .expect("read image directory")
+                .count(),
+            0,
+            "challenge HTML must not leave a cover file behind"
+        );
         server.join().expect("test server finishes");
         let _ = std::fs::remove_dir_all(&dir);
     }

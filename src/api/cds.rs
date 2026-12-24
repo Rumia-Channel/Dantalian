@@ -320,17 +320,40 @@ pub async fn cd_register(
         }
     };
 
+    let mut amazon_blocked = false;
     let cd_info = match cd_info {
         Some(info) => info,
         None => {
-            let amazon_title =
-                match external::lookup_amazon_title_for_jan(&state.client, &jan).await {
-                    Some(title) => Some(title),
-                    None => {
-                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                        external::lookup_amazon_title_for_jan(&state.client_ipv4, &jan).await
+            let amazon_title = match external::lookup_amazon_title_for_jan(&state.client, &jan)
+                .await
+            {
+                Ok(Some(title)) => Some(title),
+                Err(error) if error.is_challenge() => {
+                    amazon_blocked = true;
+                    tracing::warn!(jan = %jan, "Amazon title lookup stopped: {}", error);
+                    None
+                }
+                first => {
+                    if let Err(error) = &first {
+                        tracing::warn!(
+                            jan = %jan,
+                            "Amazon title lookup failed; retrying with IPv4: {}",
+                            error
+                        );
                     }
-                };
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    match external::lookup_amazon_title_for_jan(&state.client_ipv4, &jan).await {
+                        Ok(title) => title,
+                        Err(error) => {
+                            if error.is_challenge() {
+                                amazon_blocked = true;
+                            }
+                            tracing::warn!(jan = %jan, "Amazon title lookup stopped: {}", error);
+                            None
+                        }
+                    }
+                }
+            };
 
             if let Some(title) = amazon_title {
                 match external::search_cd_candidates_by_title(
@@ -402,16 +425,42 @@ pub async fn cd_register(
         }
     };
 
-    let amazon_cover =
+    let amazon_cover = if amazon_blocked {
+        None
+    } else {
         match external::lookup_amazon_cover_for_jan(&state.client, &jan, &state.images_dir).await {
-            Some(c) => Some(c),
-            None => {
-                tracing::warn!(jan = %jan, "Amazon cover not found, retrying with IPv4");
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                external::lookup_amazon_cover_for_jan(&state.client_ipv4, &jan, &state.images_dir)
-                    .await
+            Ok(Some(cover)) => Some(cover),
+            Err(error) if error.is_challenge() => {
+                tracing::warn!(jan = %jan, "Amazon cover lookup stopped: {}", error);
+                None
             }
-        };
+            first => {
+                if let Err(error) = &first {
+                    tracing::warn!(
+                        jan = %jan,
+                        "Amazon cover lookup failed; retrying with IPv4: {}",
+                        error
+                    );
+                } else {
+                    tracing::warn!(jan = %jan, "Amazon cover not found, retrying with IPv4");
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                match external::lookup_amazon_cover_for_jan(
+                    &state.client_ipv4,
+                    &jan,
+                    &state.images_dir,
+                )
+                .await
+                {
+                    Ok(cover) => cover,
+                    Err(error) => {
+                        tracing::warn!(jan = %jan, "Amazon cover lookup stopped: {}", error);
+                        None
+                    }
+                }
+            }
+        }
+    };
 
     let fallback_cover = match cd_info.cover_url.as_deref() {
         Some(url) if url.starts_with("http://") || url.starts_with("https://") => {

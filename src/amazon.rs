@@ -15,6 +15,19 @@ pub struct AmazonInfo {
     pub product_format: Option<AmazonProductFormat>,
 }
 
+impl AmazonInfo {
+    fn has_product_data(&self) -> bool {
+        self.title
+            .as_deref()
+            .is_some_and(|title| !title.trim().is_empty())
+            || self.cover_url.is_some()
+            || self.description.is_some()
+            || self.publish_date.is_some()
+            || self.isbn13.is_some()
+            || self.product_format.is_some()
+    }
+}
+
 pub fn isbn10_to_isbn13(isbn10: &str) -> Option<String> {
     let clean = isbn10.trim().replace(['-', ' '], "").to_uppercase();
     if !is_valid_isbn10(&clean) {
@@ -111,6 +124,49 @@ pub fn amazon_search_urls(keys: &[&str]) -> Vec<String> {
 
 pub fn amazon_search_url(key: &str) -> Option<String> {
     amazon_search_urls(&[key]).into_iter().next()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmazonChallenge {
+    HumanVerification,
+    Captcha,
+}
+
+impl std::fmt::Display for AmazonChallenge {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::HumanVerification => "Amazon returned a human-verification checkpoint page",
+            Self::Captcha => "Amazon returned a CAPTCHA page",
+        })
+    }
+}
+
+/// Amazon can answer a search or detail request with an anti-bot page instead
+/// of product data. These pages are not parseable listings and must not be
+/// followed, retried, or treated as an empty product.
+pub fn detect_amazon_challenge(html: &str) -> Option<AmazonChallenge> {
+    let html = html.to_ascii_lowercase();
+    if [
+        "checkpointform",
+        "id=\"continuecheck\"",
+        "id='continuecheck'",
+        "name=\"continuecheck\"",
+        "name='continuecheck'",
+        "/checkpoint/validate",
+        "/checkpoint/continue",
+    ]
+    .iter()
+    .any(|marker| html.contains(marker))
+    {
+        return Some(AmazonChallenge::HumanVerification);
+    }
+    if ["/errors/validatecaptcha", "captchacharacters"]
+        .iter()
+        .any(|marker| html.contains(marker))
+    {
+        return Some(AmazonChallenge::Captcha);
+    }
+    None
 }
 
 fn href_marker(html: &str, cursor: usize) -> Option<(usize, char)> {
@@ -509,9 +565,10 @@ pub fn amazon_info_has_expected_isbn(info: &AmazonInfo, expected_isbn13: Option<
 }
 
 pub fn amazon_info_is_acceptable(info: &AmazonInfo, expected_isbn13: Option<&str>) -> bool {
-    amazon_info_has_expected_isbn(info, expected_isbn13)
-        || (matches!(info.product_format, Some(AmazonProductFormat::Physical))
-            && info.isbn13.is_none())
+    info.has_product_data()
+        && (amazon_info_has_expected_isbn(info, expected_isbn13)
+            || (matches!(info.product_format, Some(AmazonProductFormat::Physical))
+                && info.isbn13.is_none()))
 }
 
 pub fn amazon_metadata_is_verified(info: &AmazonInfo, expected_isbn13: Option<&str>) -> bool {
@@ -906,5 +963,58 @@ mod tests {
             Some(("image/jpeg", "jpg"))
         );
         assert_eq!(image_content_type("image/bmp"), None);
+    }
+
+    #[test]
+    fn detects_human_verification_checkpoint_page_and_never_uses_it_as_product() {
+        let html = r#"
+            <div class="a-row a-spacing-double-large" style="width:350px;margin:0 auto">
+                <div class="a-box a-alert a-alert-info"><h4 role="heading" aria-level="1">チェックボックスにチェックして次に進んでください。</h4></div>
+                <form method="POST" action="/checkpoint/validate" id="checkpointForm">
+                    <input type="hidden" name="token" value="v1.test-token">
+                    <input type="checkbox" id="continueCheck" name="continueCheck" value="true">
+                    <span>私は人間です</span>
+                    <button type="submit">ショッピングを続ける</button>
+                </form>
+            </div>
+        "#;
+        assert_eq!(
+            detect_amazon_challenge(html),
+            Some(AmazonChallenge::HumanVerification)
+        );
+        assert!(parse_amazon_search_results(html).is_empty());
+        let info = parse_amazon_detail(html);
+        assert_eq!(info, AmazonInfo::default());
+        assert!(!amazon_info_is_acceptable(&info, None));
+    }
+
+    #[test]
+    fn detects_captcha_pages_and_ignores_normal_amazon_pages() {
+        let captcha = r#"
+            <form method="get" action="/errors/validateCaptcha">
+                <input id="captchacharacters" name="field-keywords">
+            </form>
+        "#;
+        assert_eq!(
+            detect_amazon_challenge(captcha),
+            Some(AmazonChallenge::Captcha)
+        );
+        let product = r#"
+            <span id="productTitle">Example Book</span>
+            <div id="bookDescription_feature_div"><span>Description</span></div>
+            <script>function continueCheckout() {}</script>
+        "#;
+        assert_eq!(detect_amazon_challenge(product), None);
+        assert!(parse_amazon_search_results(product).is_empty());
+    }
+
+    #[test]
+    fn rejects_empty_detail_even_when_no_isbn_is_expected() {
+        assert!(!amazon_info_is_acceptable(&AmazonInfo::default(), None));
+        let title_only = AmazonInfo {
+            title: Some("CD title".to_string()),
+            ..AmazonInfo::default()
+        };
+        assert!(amazon_info_is_acceptable(&title_only, None));
     }
 }

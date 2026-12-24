@@ -100,14 +100,25 @@ pub async fn lookup_isbn(
         .find(|variant| variant.len() == 13)
         .map(String::as_str);
     let (cover_url, amazon_description, amazon_publish_date) =
-        super::amazon::fetch_amazon_cover_with_retry(
+        match super::amazon::fetch_amazon_cover_with_retry(
             client,
             &isbn_variants,
             images_dir,
             isbn,
             expected_isbn13,
         )
-        .await;
+        .await
+        {
+            Ok(amazon) => amazon,
+            Err(error) => {
+                tracing::warn!(
+                    isbn = %isbn,
+                    "Amazon enrichment failed; keeping catalog metadata: {}",
+                    error
+                );
+                (None, None, None)
+            }
+        };
     let source = if source == "ndl" && cover_url.is_some() {
         "amazon"
     } else {

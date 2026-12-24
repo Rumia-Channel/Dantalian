@@ -1,9 +1,10 @@
 use dantalian::amazon::{
-    AmazonInfo, amazon_detail_url, amazon_info_is_acceptable, amazon_info_matches_isbn,
-    amazon_isbn_detail_url, amazon_metadata_is_verified, amazon_search_urls,
-    black_curtain_eligibility_url, image_content_type as shared_image_content_type,
-    is_allowed_amazon_url, isbn_lookup_variants, needs_black_curtain_eligibility,
-    parse_amazon_detail, parse_amazon_search_results as shared_parse_amazon_search_results,
+    AmazonChallenge, AmazonInfo, amazon_detail_url, amazon_info_is_acceptable,
+    amazon_info_matches_isbn, amazon_isbn_detail_url, amazon_metadata_is_verified,
+    amazon_search_urls, black_curtain_eligibility_url, detect_amazon_challenge,
+    image_content_type as shared_image_content_type, is_allowed_amazon_url, isbn_lookup_variants,
+    needs_black_curtain_eligibility, parse_amazon_detail,
+    parse_amazon_search_results as shared_parse_amazon_search_results,
 };
 #[cfg(test)]
 use dantalian::amazon::{
@@ -76,15 +77,29 @@ fn image_content_type(value: &str) -> Option<(&'static str, &'static str)> {
     shared_image_content_type(value)
 }
 
-async fn fetch_detail_html(detail_url: &str) -> Result<Option<String>> {
+enum AmazonDetailPage {
+    Html(String),
+    Unavailable,
+    Challenge(AmazonChallenge),
+}
+
+fn amazon_challenge_error(challenge: AmazonChallenge) -> worker::Error {
+    worker::Error::RustError(format!("{challenge}; stopped Amazon lookup"))
+}
+
+async fn fetch_detail_html(detail_url: &str) -> Result<AmazonDetailPage> {
     let detail_response =
         fetch_with_timeout(Fetch::Request(amazon_request(detail_url)?), "Amazon detail").await?;
-    if !(200..300).contains(&detail_response.status_code()) {
-        return Ok(None);
-    }
+    let status = detail_response.status_code();
     let detail_html = read_text_limited(detail_response, "Amazon detail").await?;
+    if let Some(challenge) = detect_amazon_challenge(&detail_html) {
+        return Ok(AmazonDetailPage::Challenge(challenge));
+    }
+    if !(200..300).contains(&status) {
+        return Ok(AmazonDetailPage::Unavailable);
+    }
     if !needs_black_curtain_eligibility(&detail_html) {
-        return Ok(Some(detail_html));
+        return Ok(AmazonDetailPage::Html(detail_html));
     }
 
     let eligibility_url = black_curtain_eligibility_url(detail_url);
@@ -93,19 +108,25 @@ async fn fetch_detail_html(detail_url: &str) -> Result<Option<String>> {
         "Amazon age eligibility",
     )
     .await?;
-    let _ = read_text_limited(eligibility_response, "Amazon age eligibility").await?;
+    let eligibility_html = read_text_limited(eligibility_response, "Amazon age eligibility").await?;
+    if let Some(challenge) = detect_amazon_challenge(&eligibility_html) {
+        return Ok(AmazonDetailPage::Challenge(challenge));
+    }
 
     let retry_response = fetch_with_timeout(
         Fetch::Request(amazon_request(detail_url)?),
         "Amazon detail retry",
     )
     .await?;
-    if !(200..300).contains(&retry_response.status_code()) {
-        return Ok(None);
+    let status = retry_response.status_code();
+    let retry_html = read_text_limited(retry_response, "Amazon detail retry").await?;
+    if let Some(challenge) = detect_amazon_challenge(&retry_html) {
+        return Ok(AmazonDetailPage::Challenge(challenge));
     }
-    Ok(Some(
-        read_text_limited(retry_response, "Amazon detail retry").await?,
-    ))
+    if !(200..300).contains(&status) {
+        return Ok(AmazonDetailPage::Unavailable);
+    }
+    Ok(AmazonDetailPage::Html(retry_html))
 }
 async fn lookup_amazon_info(
     search_keys: &[&str],
@@ -127,12 +148,17 @@ async fn lookup_amazon_info(
         else {
             continue;
         };
-        if !(200..300).contains(&search_response.status_code()) {
-            continue;
-        }
+        let status = search_response.status_code();
         let Ok(search_html) = read_text_limited(search_response, "Amazon search").await else {
             continue;
         };
+        if let Some(challenge) = detect_amazon_challenge(&search_html) {
+            worker::console_warn!("Amazon search returned {challenge}; stopping Amazon lookup");
+            return Err(amazon_challenge_error(challenge));
+        }
+        if !(200..300).contains(&status) {
+            continue;
+        }
         for href in parse_amazon_search_results(&search_html) {
             let Some(detail_url) = amazon_detail_url_for_request(&href) else {
                 continue;
@@ -145,8 +171,14 @@ async fn lookup_amazon_info(
             }
             attempted_details.push(detail_url.clone());
             let detail_html = match fetch_detail_html(&detail_url).await {
-                Ok(Some(detail_html)) => detail_html,
-                Ok(None) => continue,
+                Ok(AmazonDetailPage::Html(detail_html)) => detail_html,
+                Ok(AmazonDetailPage::Unavailable) => continue,
+                Ok(AmazonDetailPage::Challenge(challenge)) => {
+                    worker::console_warn!(
+                        "Amazon detail returned {challenge}; stopping Amazon lookup"
+                    );
+                    return Err(amazon_challenge_error(challenge));
+                }
                 Err(error) => {
                     worker::console_error!("Amazon detail lookup failed: {error}");
                     continue;
@@ -168,8 +200,15 @@ async fn lookup_amazon_info(
     if attempted_details.iter().any(|url| url == &detail_url) {
         return Ok(None);
     }
-    let Some(detail_html) = fetch_detail_html(&detail_url).await? else {
-        return Ok(None);
+    let detail_html = match fetch_detail_html(&detail_url).await? {
+        AmazonDetailPage::Html(detail_html) => detail_html,
+        AmazonDetailPage::Unavailable => return Ok(None),
+        AmazonDetailPage::Challenge(challenge) => {
+            worker::console_warn!(
+                "Amazon fallback detail returned {challenge}; stopping Amazon lookup"
+            );
+            return Err(amazon_challenge_error(challenge));
+        }
     };
     let info = parse_amazon_detail(&detail_html);
     if amazon_info_is_acceptable(&info, expected_isbn13.as_deref()) {
