@@ -1,10 +1,49 @@
 use super::book_metadata::BookMetadata;
+use super::ndl::NdlError;
 use crate::{amazon, db::NewBook};
 use reqwest::Client;
 use std::future::Future;
 use std::time::Duration;
 
 const NDL_IPV4_RETRY_DELAY: Duration = Duration::from_millis(500);
+
+async fn lookup_ndl_with_ipv4_retry<F, Fut, G, Gut>(
+    lookup_primary: F,
+    lookup_ipv4: G,
+) -> Result<Option<BookMetadata>, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<Option<BookMetadata>, NdlError>>,
+    G: FnOnce() -> Gut,
+    Gut: Future<Output = Result<Option<BookMetadata>, NdlError>>,
+{
+    match lookup_primary().await {
+        Err(primary_error) if primary_error.is_rate_limited() => {
+            tracing::warn!(
+                upstream = "ndl",
+                failure_cause = primary_error.failure_cause(),
+                upstream_status = ?primary_error.upstream_status(),
+                retry_after_seconds = ?primary_error.retry_after_seconds(),
+                cooldown_seconds = ?primary_error.cooldown_seconds(),
+                "NDL rate limited; skipping IPv4 retry: {primary_error}"
+            );
+            Err(primary_error.to_string())
+        }
+        Err(primary_error) => {
+            tracing::warn!(
+                upstream = "ndl",
+                failure_cause = primary_error.failure_cause(),
+                upstream_status = ?primary_error.upstream_status(),
+                "NDL lookup failed: {primary_error}. Retrying with IPv4..."
+            );
+            tokio::time::sleep(NDL_IPV4_RETRY_DELAY).await;
+            lookup_ipv4()
+                .await
+                .map_err(|retry_error| format!("{primary_error}; IPv4 retry: {retry_error}"))
+        }
+        result => result.map_err(|error| error.to_string()),
+    }
+}
 
 pub struct IsbnLookup {
     pub book: NewBook,
@@ -71,19 +110,11 @@ pub async fn lookup_isbn(
 ) -> Result<Option<IsbnLookup>, IsbnLookupError> {
     let isbn_variants = amazon::isbn_lookup_variants(isbn);
     let (mut metadata, source) = match resolve_metadata(
-        || async {
-            match super::ndl::lookup_ndl(client, &isbn_variants).await {
-                Err(primary_error) => {
-                    tracing::warn!("NDL lookup failed: {primary_error}. Retrying with IPv4...");
-                    tokio::time::sleep(NDL_IPV4_RETRY_DELAY).await;
-                    super::ndl::lookup_ndl(ipv4_client, &isbn_variants)
-                        .await
-                        .map_err(|retry_error| {
-                            format!("{primary_error}; IPv4 retry: {retry_error}")
-                        })
-                }
-                result => result,
-            }
+        || {
+            lookup_ndl_with_ipv4_retry(
+                || super::ndl::lookup_ndl(client, &isbn_variants),
+                || super::ndl::lookup_ndl(ipv4_client, &isbn_variants),
+            )
         },
         || super::open_library::lookup_isbn(client, &isbn_variants),
     )
@@ -175,7 +206,8 @@ pub async fn lookup_isbn(
 
 #[cfg(test)]
 mod tests {
-    use super::{BookMetadata, IsbnLookupError, resolve_metadata};
+    use super::super::ndl::{NdlError, RateLimitSource};
+    use super::{BookMetadata, IsbnLookupError, lookup_ndl_with_ipv4_retry, resolve_metadata};
     use std::cell::Cell;
 
     fn book(title: &str) -> BookMetadata {
@@ -281,5 +313,52 @@ mod tests {
             message.contains("Open Library request failed: HTTP 429"),
             "{message}"
         );
+    }
+
+    #[tokio::test]
+    async fn skips_ipv4_retry_when_the_primary_ndl_request_is_rate_limited() {
+        for source in [RateLimitSource::Upstream, RateLimitSource::Cooldown] {
+            let retried = Cell::new(false);
+            let result: Result<Option<BookMetadata>, String> = lookup_ndl_with_ipv4_retry(
+                || async {
+                    Err(NdlError::RateLimited {
+                        source,
+                        retry_after_seconds: Some(120),
+                        cooldown_seconds: 120,
+                    })
+                },
+                || async {
+                    retried.set(true);
+                    Ok(None)
+                },
+            )
+            .await;
+            assert!(!retried.get(), "429/cooldown must not retry over IPv4");
+            let message = result
+                .err()
+                .expect("rate limit must be reported")
+                .to_string();
+            assert!(message.contains("HTTP 429"), "{message}");
+        }
+    }
+
+    #[tokio::test]
+    async fn retries_ipv4_for_a_non_rate_limit_ndl_failure() {
+        let retried = Cell::new(false);
+        let result: Result<Option<BookMetadata>, String> = lookup_ndl_with_ipv4_retry(
+            || async {
+                Err(NdlError::UpstreamStatus {
+                    status: 502,
+                    retry_after_seconds: None,
+                })
+            },
+            || async {
+                retried.set(true);
+                Ok(Some(book("Recovered over IPv4")))
+            },
+        )
+        .await;
+        assert!(retried.get());
+        assert_eq!(result.unwrap().unwrap().title, "Recovered over IPv4");
     }
 }

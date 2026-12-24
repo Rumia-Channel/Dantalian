@@ -1,4 +1,6 @@
 use super::access;
+use super::error::NdlError;
+use super::request;
 use crate::db::NewAuthor;
 use crate::ndl_authority::{
     AUTHORITY_BATCH_SIZE, AUTHORITY_ENDPOINT, build_authority_query, parse_authority_results,
@@ -27,10 +29,23 @@ pub(crate) async fn enrich(client: &Client, authors: &mut [NewAuthor]) {
                     authors[index].ndl_id = id;
                 }
             }
-            Err(error) => warn!(
-                author_count = batch.len(),
-                "NDL authority lookup failed: {error}"
-            ),
+            Err(error) => {
+                warn!(
+                    upstream = "ndl",
+                    operation = "authorities",
+                    author_count = batch.len(),
+                    failure_cause = error.failure_cause(),
+                    upstream_status = ?error.upstream_status(),
+                    retry_after_seconds = ?error.retry_after_seconds(),
+                    cooldown_seconds = ?error.cooldown_seconds(),
+                    "NDL authority lookup failed: {error}"
+                );
+                // A 429 or active cooldown applies to the entire NDL service;
+                // do not keep sending subsequent author batches.
+                if error.is_rate_limited() {
+                    break;
+                }
+            }
         }
     }
 }
@@ -39,9 +54,9 @@ pub(super) async fn lookup(
     client: &Client,
     query: &str,
     author_count: usize,
-) -> Result<Vec<Option<String>>, String> {
-    let _guard = access::acquire().await?;
-    let body = client
+) -> Result<Vec<Option<String>>, NdlError> {
+    let detail = format!("authors:{author_count}");
+    let builder = client
         .post(AUTHORITY_ENDPOINT)
         .header("Accept", "application/sparql-results+json")
         .header("Content-Type", "application/x-www-form-urlencoded")
@@ -54,15 +69,35 @@ pub(super) async fn lookup(
             ),
         )
         .timeout(access::REQUEST_TIMEOUT)
-        .body(format!("query={}&format=json", urlencoding::encode(query)))
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|error| format!("NDL authority request failed: {error}"))?
-        .bytes()
-        .await
-        .map_err(|error| format!("NDL authority response read failed: {error}"))?;
-    let json = std::str::from_utf8(&body)
-        .map_err(|error| format!("NDL authority JSON decode failed: {error}"))?;
-    parse_authority_results(json, author_count)
+        .body(format!("query={}&format=json", urlencoding::encode(query)));
+    let response = request::send(builder, "authorities", &detail).await?;
+    let json = match std::str::from_utf8(&response.bytes) {
+        Ok(json) => json,
+        Err(error) => {
+            let message = format!("NDL authority JSON decode failed: {error}");
+            request::log_invalid_response(
+                "authorities",
+                &detail,
+                &response,
+                "invalid_utf8",
+                &message,
+            );
+            return Err(NdlError::InvalidResponse(message));
+        }
+    };
+    let ids = match parse_authority_results(json, author_count) {
+        Ok(ids) => ids,
+        Err(message) => {
+            request::log_invalid_response(
+                "authorities",
+                &detail,
+                &response,
+                "response_parse_error",
+                &message,
+            );
+            return Err(NdlError::InvalidResponse(message));
+        }
+    };
+    request::log_success("authorities", &detail, &response);
+    Ok(ids)
 }
