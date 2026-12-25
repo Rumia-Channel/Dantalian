@@ -2,7 +2,7 @@
 
 Server プロファイル向けの 2 つの OCI イメージ（サーバー本体と Audio Processor）のビルド、配布、デプロイ、更新、切り戻しをまとめます。Cloudflare Worker のデプロイは従来どおり [DEPLOYMENT_CHECKLIST.md](DEPLOYMENT_CHECKLIST.md) の手順です（本書は置き換えません）。
 
-> イメージ名・タグ・ビルド定義はリポジトリ内の実ファイル（[`Dockerfile`](../Dockerfile)、[`container/Dockerfile`](../container/Dockerfile)、[`.github/workflows/oci.yml`](../.github/workflows/oci.yml)）と照合済みです。公開レジストリへの実際のプッシュ・pull・実機起動は **未検証** です（§8）。
+> イメージ名・タグ・ビルド定義はリポジトリ内の実ファイル（[`Dockerfile`](../Dockerfile)、[`container/Dockerfile`](../container/Dockerfile)、[`.github/workflows/oci.yml`](../.github/workflows/oci.yml)）と照合済みです。GitHub Actions（run `51751195434`、`f78d1e5`）でビルド・スモーク・両イメージの amd64/arm64 マニフェストの GHCR push 成功を確認済みです。一方、利用者環境での pull と実機起動（rootless Podman／Quadlet デプロイ）は **未検証** です（§8）。
 
 ---
 
@@ -57,7 +57,9 @@ Server プロファイル向けの 2 つの OCI イメージ（サーバー本�
 - **Dockerfile の依存クレートキャッシュ層**: builder は先に `Cargo.toml` / `Cargo.lock` とプレースホルダのソースだけをコピーして外部クレートを release ビルドし、その後に実ソースをコピーしてローカルクレートだけを再ビルドします。ソース変更時に全依存を再コンパイルしません。
 - **BuildKit GHA レイヤーキャッシュ**: `smoke` は amd64 ビルドを scope `dantalian-amd64` / `dantalian-audio-processor-amd64` に保存し、`publish-build` の amd64 はそれを復元します。arm64 は `-arm64` scope に保存し、次回以降のビルドで再利用します。
 - **Bibi / Rust キャッシュ**: 上表のとおり `bibi` の検証済み成果物と `verify` の Cargo 成果物をキャッシュします。`build.yml` では固定バージョンの `cargo-about` / `worker-build` / `wasm-bindgen-cli` バイナリもキャッシュします。
-- **注意**: キャッシュは初回実行を速くするものではなく、2 回目以降のビルド・同一実行内の `smoke`→`publish` を短縮します。初回のネイティブ arm64 ビルドは依然として数分規模です。また、現行の `publish-build` は provenance / SBOM 添付を行いません（両アーキの index を別ジョブで作る構成のため。必要なら別途 attestation 手順を追加してください）。
+- **初回（キャッシュ cold）の実測（2026-12-25, run `51751195434`, `f78d1e5`）**: 全体は約 20 分 40 秒で成功しました。`bibi` は約 6 分（初回ビルド）、並列の `verify` は約 6 分、`smoke` は 2 イメージの初回 Docker ビルドを含め約 13 分 30 秒、その後 `publish-build` では amd64 が `smoke` の GHA キャッシュを復元して 1.5 分以内、ネイティブ arm64 は初回約 6 分、マニフェスト作成は約 20 秒でした（各時刻は GitHub Actions のジョブ開始・終了時刻から算出）。以前は arm64 を QEMU でビルドしていたため publish だけで 80 分超・未完了でした。
+- **キャッシュヒット時**: 同じ実行内で確認できた範囲では、Bibi キャッシュヒット時は約 17 秒、Rust キャッシュヒット時の `verify` は約 2 分でした。次回以降の run では `smoke`／`publish-build` も GHA レイヤーキャッシュを復元します（初回結果を保証するものではありません）。
+- **注意**: 現行の `publish-build` は provenance / SBOM 添付を行いません（両アーキの index を別ジョブで作る構成のため。必要なら別途 attestation 手順を追加してください）。
 
 ### ローカルビルド
 
@@ -266,8 +268,9 @@ podman auto-update --dry-run dantalian dantalian-audio-processor
 | 両イメージの Dockerfile（マルチステージ・非 root・ヘルスチェック・`linux/amd64`+`arm64` 対応） | 実在 | [`Dockerfile`](../Dockerfile)、[`container/Dockerfile`](../container/Dockerfile) |
 | GHCR ワークフロー（verify→smoke→publish-build→publish-manifest、ネイティブ amd64/arm64、GHA キャッシュ、タグ規則） | 実在 | [`.github/workflows/oci.yml`](../.github/workflows/oci.yml) |
 | Quadlet 汎用サンプル（両ユニット、network、3つの volume、サーバー／Processor 分離 env 例、README） | 実在・静的検証済み | [`deploy/examples/quadlet/`](../deploy/examples/quadlet)。`scripts/check_quadlet_examples.py` が構造・秘密分離・固定制限なし・所有権を検証します。実機起動は §8 の未検証扱いです |
-| スモークスクリプトの存在と確認項目 | 実在 | [`scripts/smoke_oci.sh`](../scripts/smoke_oci.sh)。イメージ内 uid/gid 10001 のディレクトリ所有権と `/work` 新規 volume 書き込みを追加確認します（CI での実行結果は push 後に確認） |
-| GHCR への実際の push・pull・digest 固定での起動・Quadlet での実機デプロイ | 未検証（実機確認が必要） | CI と実機の結果が揃うまでは「未検証」と明記すること。この開発環境（Windows）では rootless Podman／Quadlet／systemd の実行時テストは実行できないため、静的検証（`scripts/test_quadlet_examples.sh`、Windows では `python scripts/check_quadlet_examples.py`）と実機確認に分離しています |
+| スモークスクリプトの存在と確認項目 | 実在・CI 成功（run `51751195434`） | [`scripts/smoke_oci.sh`](../scripts/smoke_oci.sh)。Docker 上でイメージ内 uid/gid 10001 のディレクトリ所有権、`/work` 新規 named volume の所有権・書き込み、起動・プローブ・`--healthcheck` を確認済み。rootless Podman 実機での同じ確認は未実施です |
+| GHCR への実際の push（CI） | CI 成功（run `51751195434`） | `publish-build`（ネイティブ amd64/arm64）と `publish-manifest` が成功し、両イメージのマルチアーキ index を GHCR へ push しました |
+| GHCR からの pull・digest 固定での起動・Quadlet での実機デプロイ | 未検証（実機確認が必要） | この開発環境（Windows）では rootless Podman／Quadlet／systemd の実行時テストは実行できないため、静的検証（`scripts/test_quadlet_examples.sh`、Windows では `python scripts/check_quadlet_examples.py`）と実機確認に分離しています。利用者環境（Linux＋rootless Podman）での pull／起動／復旧確認が必要です |
 | Processor のディスク上の `/work` ワークスペースと容量事前チェック | 実装済み・単体テスト済み（実機の大容量ジョブは未検証） | [AUDIO_PROCESSOR.md](AUDIO_PROCESSOR.md) §4.1・§5。`src/bin/audio_processor.rs` の単体テストで容量式・ディスク圧迫バックオフ・ロック保護・`*_FILE` 解決を確認。実機の大容量入力・実ディスク満杯・Podman 上での掃除は未検証 |
 | Processor の実変換 E2E（ONCE モード含む） | 未検証（実機確認が必要） | スモークは `--healthcheck` とクリーン失敗まで。[AUDIO_PROCESSOR.md](AUDIO_PROCESSOR.md) §8 |
 
