@@ -67,9 +67,13 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 0
 fi
 
-# Pre-create workspaces: one stale (swept at startup), one fresh (kept).
-mkdir -p "$tmp/dantalian-audio-stale-old" "$tmp/dantalian-audio-fresh-keep"
+# Pre-create workspaces: one stale legacy dir (swept by age), one fresh
+# legacy dir without a lock marker (kept), and one fresh crash orphan whose
+# workspace lock marker exists but is no longer held (swept immediately).
+mkdir -p "$tmp/dantalian-audio-stale-old" "$tmp/dantalian-audio-fresh-keep" \
+  "$tmp/dantalian-audio-orphan-crashed"
 echo x > "$tmp/dantalian-audio-stale-old/payload"
+: > "$tmp/dantalian-audio-orphan-crashed/.dantalian-workspace.lock"
 touch -d "@$(( $(date +%s) - 7200 ))" "$tmp/dantalian-audio-stale-old" 2>/dev/null || true
 
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
@@ -128,6 +132,7 @@ done
 
 sleep 1
 [[ ! -e "$tmp/dantalian-audio-stale-old" ]] || { echo "FAIL: stale workspace was not swept"; exit 1; }
+[[ ! -e "$tmp/dantalian-audio-orphan-crashed" ]] || { echo "FAIL: unlocked crash-orphan workspace was not swept"; exit 1; }
 [[ -d "$tmp/dantalian-audio-fresh-keep" ]] || { echo "FAIL: fresh workspace was wrongly swept"; exit 1; }
 echo "sweep ok"
 

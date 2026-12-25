@@ -1,0 +1,18 @@
+# Disposable, disk-backed workspace volume for the Audio Processor.
+# Mounted at /work and selected with
+#   DANTALIAN_PROCESSOR_TMP_DIR=/work
+#
+# Do NOT use a size-capped tmpfs here: tmpfs consumes RAM and a small size cap
+# conflicts with the processor's workspace/headroom limits (defaults:
+# MAX_TEMP_BYTES=4 GiB combined input+output, MIN_FREE_BYTES=512 MiB ->
+# 4.5 GiB free minimum for one job; concurrency N -> N x 4 GiB + 512 MiB).
+# Size this volume independently from /data (DB/config) and /cache; >=5 GiB
+# is a practical starting point for concurrency 1.
+#
+# Contents are only dantalian-audio-* workspaces. The processor removes them on
+# normal completion/error/cancel/SIGTERM, and sweeps stale/orphaned workspaces
+# on startup (prefix + lock checks only; never user media, DB or config).
+# Treat this volume as disposable and exclude it from backups.
+
+[Volume]
+VolumeName=dantalian-audio-tmp

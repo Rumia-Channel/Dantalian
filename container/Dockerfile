@@ -11,6 +11,11 @@
 # oci.yml builds with PROCESSOR_SOURCE=builder (context=repo root).
 # The processor serves no port; it polls/calls the internal API
 # (DANTALIAN_INTERNAL_API_URL, preferred) and Wasabi/S3 directly.
+#
+# Runtime ownership: /work is created owned by uid/gid 10001 so a fresh
+# disk-backed named volume mounted there inherits the right ownership for the
+# non-root image user. /tmp remains the container-ephemeral location for the
+# health file; do not put the health file on the persistent workspace volume.
 
 ARG PROCESSOR_SOURCE=builder
 ARG IMAGE_VERSION=dev
@@ -19,10 +24,22 @@ ARG IMAGE_CREATED=unknown
 ARG IMAGE_SOURCE=https://github.com/rumia-channel/dantalian
 
 FROM rust:1.96-bookworm AS builder
-
 WORKDIR /src
+# Dependency-cache layer: see Dockerfile at the repository root.
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir -p src/bin \
+    && : > src/lib.rs \
+    && : > src/main.rs \
+    && : > src/bin/memory_check.rs \
+    && : > src/bin/audio_processor.rs \
+    && : > src/bin/dantalian_migrate.rs \
+    && : > src/bin/preprocessor.rs \
+    && cargo build --release --locked --features native --bin audio_processor
 COPY . .
-RUN cargo build --release --locked --features native --bin audio_processor
+# Touch real entry points so Cargo cannot mistake the cached dummy crate for
+# up-to-date source when context mtimes are older than the cache layer.
+RUN touch build.rs src/lib.rs src/main.rs src/bin/*.rs \
+    && cargo build --release --locked --features native --bin audio_processor
 
 FROM scratch AS prebuilt
 COPY --chmod=755 audio_processor /src/target/release/audio_processor
@@ -44,11 +61,14 @@ LABEL org.opencontainers.image.title="dantalian-audio-processor" \
       org.opencontainers.image.licenses="BSD-2-Clause" \
       org.opencontainers.image.vendor="Rumia-Channel"
 
+# /work is the dedicated disk-backed temporary workspace (owned 10001, 0750).
+# /tmp stays container-ephemeral for the health marker; /tmp is not a workspace.
 RUN apt-get update \
     && apt-get install --no-install-recommends --yes ca-certificates libssl3 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 dantalian \
     && useradd --uid 10001 --gid dantalian --home-dir /nonexistent --shell /usr/sbin/nologin dantalian \
+    && install -d -m 0750 -o dantalian -g dantalian /work \
     && install -d -m 1777 /tmp
 
 COPY --from=processor /src/target/release/audio_processor /usr/local/bin/audio_processor

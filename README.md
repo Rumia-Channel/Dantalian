@@ -48,6 +48,10 @@
 
 > Server プロファイルの詳細は [`docs/NATIVE_SERVER.md`](docs/NATIVE_SERVER.md)、Wasabi と CORS は [`docs/WASABI_AND_CORS.md`](docs/WASABI_AND_CORS.md)、コンテナ運用は [`docs/OCI_CONTAINERS.md`](docs/OCI_CONTAINERS.md) を参照してください（実装状態・未検証項目は各ドキュメントの末尾に明示しています）。
 
+### Server プロファイルのコンテナ起動（汎用サンプル）
+
+GHCR イメージを使った rootless Podman（Quadlet）の汎用サンプルは [`deploy/examples/quadlet/README.md`](deploy/examples/quadlet/README.md) にあります。サーバーはループバックのみ公開し、Audio Processor はポートを公開せずディスク上の一時領域（`/work`）を使います。環境ファイルはサーバー用（`dantalian.env`）と Processor 用（`audio-processor.env`）に分離し、秘密情報は Podman secrets（`/run/secrets/`）＋`*_FILE` で渡します。本番インフラ（公開方法・制限・自動更新・バックアップ等）は運用者側の構成であり、サンプルは特定の環境を前提としません。手順と背景は [`docs/OCI_CONTAINERS.md`](docs/OCI_CONTAINERS.md) §4 を参照してください。
+
 ---
 
 ## クイックスタート（Native）

@@ -39,10 +39,11 @@ command -v curl >/dev/null 2>&1 || { echo "smoke: curl is required on the host" 
 
 RUN_ID="dantalian-smoke-$$"
 VOLUME_NAME="${RUN_ID}-data"
+WORK_VOLUME_NAME="${RUN_ID}-audio-tmp"
 
 cleanup() {
   "$ENGINE" rm -f "$RUN_ID" "${RUN_ID}-proc-health" >/dev/null 2>&1 || true
-  "$ENGINE" volume rm -f "$VOLUME_NAME" >/dev/null 2>&1 || true
+  "$ENGINE" volume rm -f "$VOLUME_NAME" "$WORK_VOLUME_NAME" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -58,6 +59,34 @@ http_status() { # url [auth-header]
 }
 
 echo "smoke: engine=$ENGINE server=$DANTALIAN_IMAGE processor=$PROCESSOR_IMAGE"
+
+# --- Image filesystem contract: non-root uid/gid 10001 owns writable dirs ---
+"$ENGINE" run --rm --entrypoint /bin/sh "$DANTALIAN_IMAGE" -c '
+  test "$(id -u):$(id -g)" = "10001:10001" &&
+  for d in /data /cache /config; do
+    test -d "$d" && test -r "$d" && test -w "$d" &&
+      test "$(stat -c "%u:%g" "$d")" = "10001:10001" || exit 1
+  done
+' || fail "server image must run as 10001 and own writable /data /cache /config"
+pass "server image: uid/gid 10001 owns /data /cache /config"
+
+"$ENGINE" run --rm --entrypoint /bin/sh "$PROCESSOR_IMAGE" -c '
+  test "$(id -u):$(id -g)" = "10001:10001" &&
+  test -d /work && test -r /work && test -w /work &&
+  test "$(stat -c "%u:%g" /work)" = "10001:10001" &&
+  test -d /tmp && test -w /tmp &&
+  touch /work/.smoke-write && test -f /work/.smoke-write && rm /work/.smoke-write
+' || fail "processor image must run as 10001 and own writable /work (plus writable /tmp)"
+pass "processor image: uid/gid 10001 owns writable /work"
+
+# A fresh named volume mounted at /work must inherit image-dir ownership; this
+# does not rely on chmod 777 or a recursive host chown.
+"$ENGINE" volume create "$WORK_VOLUME_NAME" >/dev/null
+"$ENGINE" run --rm -v "$WORK_VOLUME_NAME:/work" --entrypoint /bin/sh "$PROCESSOR_IMAGE" -c '
+  test "$(stat -c "%u:%g" /work)" = "10001:10001" &&
+  touch /work/.smoke-volume-write && test -f /work/.smoke-volume-write && rm /work/.smoke-volume-write
+' || fail "fresh named volume at /work is not writable/owned by 10001"
+pass "processor image: fresh named /work volume owned/writable by 10001"
 
 # --- Audio processor: --healthcheck CLI (no API/object-store required) ---
 # With no running instance the health file is absent, so the CLI must exit 1

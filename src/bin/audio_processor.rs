@@ -9,7 +9,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use fs2::available_space;
+use fs2::{FileExt, available_space};
 
 use aws_sdk_s3::{
     config::{Credentials, Region},
@@ -35,8 +35,11 @@ const DEFAULT_MIN_FREE_BYTES: u64 = 512 * 1024 * 1024;
 const DEFAULT_STALE_WORKSPACE_SECONDS: u64 = 3600;
 const DEFAULT_SHUTDOWN_GRACE_MS: u64 = 3000;
 const DEFAULT_HEALTH_MAX_AGE_SECONDS: u64 = 120;
+const DISK_PRESSURE_BACKOFF_SECONDS: u64 = 300;
+const RETRYABLE_BACKOFF_SECONDS: u64 = 60;
 const HEALTH_INTERVAL: Duration = Duration::from_secs(5);
 const WORKSPACE_PREFIX: &str = "dantalian-audio-";
+const WORKSPACE_LOCK_FILE: &str = ".dantalian-workspace.lock";
 const HEALTH_FILE_NAME: &str = "dantalian-audio-processor.health";
 
 type ActiveWorkspaces = Arc<Mutex<HashSet<PathBuf>>>;
@@ -98,6 +101,7 @@ struct FailureBody<'a> {
 #[derive(Debug)]
 enum ProcessError {
     Retryable(String),
+    DiskPressure(String),
     Permanent(String),
     Cancelled(String),
 }
@@ -105,6 +109,9 @@ enum ProcessError {
 impl ProcessError {
     fn retryable(summary: impl Into<String>) -> Self {
         Self::Retryable(summary.into())
+    }
+    fn disk_pressure(summary: impl Into<String>) -> Self {
+        Self::DiskPressure(summary.into())
     }
     fn permanent(summary: impl Into<String>) -> Self {
         Self::Permanent(summary.into())
@@ -114,20 +121,31 @@ impl ProcessError {
     }
     fn summary(&self) -> &str {
         match self {
-            Self::Retryable(summary) | Self::Permanent(summary) | Self::Cancelled(summary) => {
-                summary
-            }
+            Self::Retryable(summary)
+            | Self::DiskPressure(summary)
+            | Self::Permanent(summary)
+            | Self::Cancelled(summary) => summary,
         }
     }
     fn class(&self) -> &'static str {
         match self {
-            Self::Retryable(_) => "retryable",
+            Self::Retryable(_) | Self::DiskPressure(_) => "retryable",
             Self::Permanent(_) => "permanent",
             Self::Cancelled(_) => "cancelled",
         }
     }
     fn is_retryable(&self) -> bool {
-        matches!(self, Self::Retryable(_))
+        matches!(self, Self::Retryable(_) | Self::DiskPressure(_))
+    }
+    fn is_disk_pressure(&self) -> bool {
+        matches!(self, Self::DiskPressure(_))
+    }
+    fn backoff_seconds(&self) -> u64 {
+        match self {
+            Self::DiskPressure(_) => DISK_PRESSURE_BACKOFF_SECONDS,
+            Self::Retryable(_) => RETRYABLE_BACKOFF_SECONDS,
+            Self::Permanent(_) | Self::Cancelled(_) => 0,
+        }
     }
 }
 
@@ -198,14 +216,33 @@ fn spawn_signal_watcher(shutdown: Arc<Shutdown>) {
 struct WorkspaceGuard {
     path: PathBuf,
     registry: ActiveWorkspaces,
+    lock: Option<fs::File>,
 }
 
 impl WorkspaceGuard {
-    fn new(path: PathBuf, registry: ActiveWorkspaces) -> Self {
+    /// Creates and exclusively locks the workspace marker file. The marker
+    /// protects an active job from another processor process' startup sweep;
+    /// it is advisory-locked, so a killed process releases the lock without
+    /// touching any user data.
+    fn acquire(path: PathBuf, registry: ActiveWorkspaces) -> Result<Self, String> {
+        let lock_path = path.join(WORKSPACE_LOCK_FILE);
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|_| "audio workspace lock file could not be created".to_string())?;
+        lock.try_lock_exclusive()
+            .map_err(|_| "audio workspace is already locked".to_string())?;
         if let Ok(mut set) = registry.lock() {
             set.insert(path.clone());
         }
-        Self { path, registry }
+        Ok(Self {
+            path,
+            registry,
+            lock: Some(lock),
+        })
     }
 }
 
@@ -214,8 +251,37 @@ impl Drop for WorkspaceGuard {
         if let Ok(mut set) = self.registry.lock() {
             set.remove(&self.path);
         }
-        let _ = fs::remove_dir_all(&self.path);
+        if let Some(lock) = self.lock.take() {
+            let _ = FileExt::unlock(&lock);
+            drop(lock);
+        }
+        if workspace_path_is_safe(&self.path) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
     }
+}
+
+/// Only real directories that are a direct child of a workspace root and carry
+/// the dedicated processor prefix are eligible for cleanup. Symlinks and
+/// unrelated paths are never touched.
+fn workspace_path_is_safe(path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if parent.as_os_str().is_empty() {
+        return false;
+    }
+    let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    if !name.starts_with(WORKSPACE_PREFIX) || name.len() <= WORKSPACE_PREFIX.len() {
+        return false;
+    }
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    let file_type = metadata.file_type();
+    file_type.is_dir() && !file_type.is_symlink()
 }
 
 fn force_remove_workspaces(registry: &ActiveWorkspaces) {
@@ -224,7 +290,34 @@ fn force_remove_workspaces(registry: &ActiveWorkspaces) {
         .map(|set| set.iter().cloned().collect())
         .unwrap_or_default();
     for path in paths {
-        let _ = fs::remove_dir_all(&path);
+        if workspace_path_is_safe(&path) {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+}
+
+/// True when another live processor process holds the workspace lock. Any
+/// inability to inspect the lock is treated as held (preserve the directory).
+fn workspace_lock_is_held(path: &Path) -> bool {
+    let lock_path = path.join(WORKSPACE_LOCK_FILE);
+    if !lock_path.is_file() {
+        return false;
+    }
+    let Ok(lock) = fs::OpenOptions::new()
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+    else {
+        return true;
+    };
+    match lock.try_lock_exclusive() {
+        Ok(()) => {
+            let _ = FileExt::unlock(&lock);
+            false
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => true,
+        Err(_) => true,
     }
 }
 
@@ -282,23 +375,19 @@ fn sweep_stale_workspaces(
     let mut removed = 0usize;
     for entry in entries.flatten() {
         let path = entry.path();
-        let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
-            continue;
-        };
-        if !name.starts_with(WORKSPACE_PREFIX) {
+        if active.contains(&path) || !workspace_path_is_safe(&path) {
             continue;
         }
-        if active.contains(&path) {
+        let lock_file_exists = path.join(WORKSPACE_LOCK_FILE).is_file();
+        // A live lock (possibly in another processor process sharing the
+        // disk-backed workspace volume) always protects the workspace, even
+        // when a long encode makes the directory older than the stale TTL.
+        if lock_file_exists && workspace_lock_is_held(&path) {
             continue;
         }
-        // Never follow symlinks: only real directories are swept.
         let Ok(metadata) = fs::symlink_metadata(&path) else {
             continue;
         };
-        let file_type = metadata.file_type();
-        if file_type.is_symlink() || !file_type.is_dir() {
-            continue;
-        }
         let Ok(modified) = metadata.modified() else {
             continue;
         };
@@ -306,7 +395,12 @@ fn sweep_stale_workspaces(
             Ok(age) => age,
             Err(_) => continue,
         };
-        if age > stale && fs::remove_dir_all(&path).is_ok() {
+        // A workspace with a lock marker whose owner is gone (lock can be
+        // acquired) is an orphan from a crash/forced stop and can be swept on
+        // startup without waiting for the stale TTL. Legacy workspaces without
+        // a marker are only removed after the configured stale age.
+        let orphaned = lock_file_exists;
+        if (orphaned || age > stale) && fs::remove_dir_all(&path).is_ok() {
             removed += 1;
         }
     }
@@ -346,12 +440,17 @@ fn healthcheck_ok(path: &Path, max_age: Duration, now: SystemTime) -> bool {
 }
 
 fn touch_health_file(path: &Path) {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            let _ = fs::create_dir_all(parent);
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = fs::create_dir_all(parent);
     }
-    match fs::OpenOptions::new().create(true).write(true).open(path) {
+    match fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+    {
         Ok(file) => {
             if file.set_modified(SystemTime::now()).is_err() {
                 let _ = fs::write(path, b"");
@@ -409,13 +508,36 @@ fn parse_truthy(value: &str) -> bool {
     )
 }
 
+fn non_empty_env(get: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String> {
+    get(name)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// Resolves an environment-style variable list with existing `*_FILE` support:
+/// non-empty direct variables win; otherwise `<NAME>_FILE` paths are read and
+/// trimmed (trailing newlines from secret files are ignored). This is used for
+/// the processor token, Wasabi/S3 credentials and every other processor env key.
+fn secret_file_value(get: &dyn Fn(&str) -> Option<String>, name: &str) -> Option<String> {
+    let path = non_empty_env(get, &format!("{name}_FILE"))?;
+    let contents = fs::read_to_string(path).ok()?;
+    let trimmed = contents.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 fn env_first(get: &dyn Fn(&str) -> Option<String>, names: &[&str]) -> Option<String> {
     for name in names {
-        if let Some(value) = get(name) {
-            let trimmed = value.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
+        if let Some(value) = non_empty_env(get, name) {
+            return Some(value);
+        }
+    }
+    for name in names {
+        if let Some(value) = secret_file_value(get, name) {
+            return Some(value);
         }
     }
     None
@@ -507,6 +629,63 @@ fn validate_input_size(
     Ok(size)
 }
 
+/// Worst-case free-space requirement for the configured worker pool:
+/// each concurrent worker can own a workspace up to `max_temp_bytes`
+/// (input + encoded output), and the configured headroom must remain free.
+fn required_free_disk_bytes(
+    max_temp_bytes: u64,
+    concurrency: usize,
+    min_free_bytes: u64,
+) -> Option<u64> {
+    let workers = u64::try_from(concurrency.max(1)).ok()?;
+    max_temp_bytes
+        .checked_mul(workers)?
+        .checked_add(min_free_bytes)
+}
+
+fn validate_tmp_dir(path: &Path) -> Result<(), String> {
+    if path.as_os_str().is_empty() {
+        return Err("DANTALIAN_PROCESSOR_TMP_DIR must not be empty".to_string());
+    }
+    if path.parent().is_none() {
+        return Err(
+            "DANTALIAN_PROCESSOR_TMP_DIR must be a dedicated workspace directory, not a filesystem root"
+                .to_string(),
+        );
+    }
+    if path.exists() && !path.is_dir() {
+        return Err("DANTALIAN_PROCESSOR_TMP_DIR must be a directory".to_string());
+    }
+    Ok(())
+}
+
+fn message_is_disk_full(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("no space left on device")
+        || lower.contains("not enough space")
+        || lower.contains("disk full")
+        || lower.contains("disk quota exceeded")
+        || lower.contains("os error 28")
+        || lower.contains("os error 112")
+        || lower.contains("os error 39")
+}
+
+fn io_error_is_disk_full(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(28 | 39 | 112))
+        || error.kind() == std::io::ErrorKind::StorageFull
+        || message_is_disk_full(&error.to_string())
+}
+
+fn map_encode_error(label: &str, error: String) -> ProcessError {
+    if message_is_disk_full(&error) {
+        ProcessError::disk_pressure(format!(
+            "audio {label} encoding failed: audio processor disk space exhausted"
+        ))
+    } else {
+        ProcessError::permanent(format!("audio {label} encoding failed: {error}"))
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Config
 // ---------------------------------------------------------------------------
@@ -578,12 +757,48 @@ impl Config {
         .max(poll_initial_secs);
 
         let tmp_dir = resolve_tmp_dir(get);
+        validate_tmp_dir(&tmp_dir)?;
         let health_file = resolve_health_file(get);
         let _health_max_age_seconds = parse_u64_from(
             get,
             "DANTALIAN_PROCESSOR_HEALTH_MAX_AGE_SECONDS",
             DEFAULT_HEALTH_MAX_AGE_SECONDS,
         )?;
+        let max_input_bytes = parse_u64_from(
+            get,
+            "DANTALIAN_PROCESSOR_MAX_INPUT_BYTES",
+            DEFAULT_MAX_INPUT_BYTES,
+        )?;
+        let max_temp_bytes = parse_u64_from(
+            get,
+            "DANTALIAN_PROCESSOR_MAX_TEMP_BYTES",
+            DEFAULT_MAX_TEMP_BYTES,
+        )?;
+        let min_free_bytes = parse_u64_from(
+            get,
+            "DANTALIAN_PROCESSOR_MIN_FREE_BYTES",
+            DEFAULT_MIN_FREE_BYTES,
+        )?;
+        if max_input_bytes == 0 {
+            return Err("DANTALIAN_PROCESSOR_MAX_INPUT_BYTES must be greater than 0".to_string());
+        }
+        if max_temp_bytes == 0 {
+            return Err("DANTALIAN_PROCESSOR_MAX_TEMP_BYTES must be greater than 0".to_string());
+        }
+        if max_temp_bytes < max_input_bytes {
+            return Err(
+                "DANTALIAN_PROCESSOR_MAX_TEMP_BYTES must be at least DANTALIAN_PROCESSOR_MAX_INPUT_BYTES (the workspace holds input and output)"
+                    .to_string(),
+            );
+        }
+        let effective_workers = if audio_job_id.is_some() {
+            1
+        } else {
+            concurrency
+        };
+        if required_free_disk_bytes(max_temp_bytes, effective_workers, min_free_bytes).is_none() {
+            return Err("processor disk capacity settings overflow u64".to_string());
+        }
 
         let bucket = required_env_from(get, &["WASABI_BUCKET", "S3_BUCKET"])?;
         let access_key = required_env_from(get, &["WASABI_ACCESS_KEY_ID", "S3_ACCESS_KEY_ID"])?;
@@ -605,21 +820,9 @@ impl Config {
             poll_initial: Duration::from_secs(poll_initial_secs),
             poll_max: Duration::from_secs(poll_max_secs),
             tmp_dir,
-            max_input_bytes: parse_u64_from(
-                get,
-                "DANTALIAN_PROCESSOR_MAX_INPUT_BYTES",
-                DEFAULT_MAX_INPUT_BYTES,
-            )?,
-            max_temp_bytes: parse_u64_from(
-                get,
-                "DANTALIAN_PROCESSOR_MAX_TEMP_BYTES",
-                DEFAULT_MAX_TEMP_BYTES,
-            )?,
-            min_free_bytes: parse_u64_from(
-                get,
-                "DANTALIAN_PROCESSOR_MIN_FREE_BYTES",
-                DEFAULT_MIN_FREE_BYTES,
-            )?,
+            max_input_bytes,
+            max_temp_bytes,
+            min_free_bytes,
             stale_workspace_seconds: parse_u64_from(
                 get,
                 "DANTALIAN_PROCESSOR_STALE_WORKSPACE_SECONDS",
@@ -701,6 +904,15 @@ async fn main() -> Result<(), String> {
     // Install signal handlers before anything else can block.
     let shutdown = Arc::new(Shutdown::new());
     spawn_signal_watcher(shutdown.clone());
+
+    // A health marker from a previous crashed process (for example a
+    // container restart that preserved its writable /tmp) must never make this
+    // new process look healthy before configuration and startup checks finish.
+    // Remove it before Config::from_env() can fail; --healthcheck already
+    // exited above and still observes the previous marker when called from
+    // outside against a running instance.
+    let startup_health_file = resolve_health_file(&|name| env::var(name).ok());
+    let _ = fs::remove_file(&startup_health_file);
 
     let config = Arc::new(Config::from_env()?);
     let client = Client::new();
@@ -896,6 +1108,7 @@ async fn run_worker(
             Ok(Some(claim)) => {
                 backoff = config.poll_initial;
                 log_event("audio_job.claimed", &config, Some(&claim), None, None);
+                let mut disk_pause = None;
                 match process_claim(&client, &config, claim.clone(), &shutdown, &registry).await {
                     Ok(()) => {
                         log_event("audio_job.completed", &config, Some(&claim), None, None);
@@ -908,9 +1121,21 @@ async fn run_worker(
                             Some(error.class()),
                             Some(error.summary()),
                         );
+                        if error.is_disk_pressure() {
+                            // Do not immediately claim another job while the
+                            // workspace volume is full; the failed job is
+                            // scheduled for retry by the server, bounded by its
+                            // max-attempt count.
+                            disk_pause = Some(Duration::from_secs(error.backoff_seconds()));
+                        }
                     }
                 }
                 if single_attempt {
+                    break;
+                }
+                if let Some(pause) = disk_pause
+                    && sleep_or_shutdown(&shutdown, pause).await
+                {
                     break;
                 }
                 // ONCE mode drains until a claim returns no job; normal
@@ -1040,7 +1265,7 @@ async fn process_claim(
             let failure = AudioJobFailure {
                 error_summary: error.summary().to_string(),
                 retryable: error.is_retryable(),
-                backoff_seconds: if error.is_retryable() { 60 } else { 0 },
+                backoff_seconds: error.backoff_seconds(),
             };
             fail(client, config, &claim, failure)
                 .await
@@ -1112,24 +1337,32 @@ async fn process_object(
 
     let workspace_path =
         unique_workspace_dir(&config.tmp_dir, &claim.job.id, claim.job.attempt_count);
-    let _guard = WorkspaceGuard::new(workspace_path.clone(), ctx.registry.clone());
-    fs::create_dir_all(&workspace_path)
-        .map_err(|_| ProcessError::retryable("audio workspace creation failed"))?;
+    fs::create_dir_all(&workspace_path).map_err(|error| {
+        if io_error_is_disk_full(&error) {
+            ProcessError::disk_pressure("audio workspace creation failed: disk space exhausted")
+        } else {
+            ProcessError::retryable("audio workspace creation failed")
+        }
+    })?;
+    let _guard = WorkspaceGuard::acquire(workspace_path.clone(), ctx.registry.clone())
+        .map_err(ProcessError::retryable)?;
     let input_path = workspace_path.join("input");
     let output_path = workspace_path.join("output");
 
-    let required_space =
-        input_size
-            .checked_add(config.min_free_bytes)
-            .ok_or(ProcessError::permanent(
-                "input object disk requirement overflows",
-            ))?;
+    let required_space = required_free_disk_bytes(
+        config.max_temp_bytes,
+        config.effective_concurrency(),
+        config.min_free_bytes,
+    )
+    .ok_or(ProcessError::permanent(
+        "processor disk capacity settings overflow",
+    ))?;
     let available = available_space(&workspace_path)
         .map_err(|_| ProcessError::retryable("audio disk headroom lookup failed"))?;
     if available < required_space {
-        return Err(ProcessError::retryable(
-            "audio processor disk headroom is insufficient",
-        ));
+        return Err(ProcessError::disk_pressure(format!(
+            "audio processor disk headroom is insufficient: need {required_space} bytes free, available {available} bytes"
+        )));
     }
 
     // Bounded streaming download.
@@ -1147,13 +1380,29 @@ async fn process_object(
         .take(download_limit.saturating_add(1));
     let mut file = tokio::fs::File::create(&input_path)
         .await
-        .map_err(|_| ProcessError::retryable("input workspace open failed"))?;
+        .map_err(|error| {
+            if io_error_is_disk_full(&error) {
+                ProcessError::disk_pressure("input workspace open failed: disk space exhausted")
+            } else {
+                ProcessError::retryable("input workspace open failed")
+            }
+        })?;
     let copied = tokio::io::copy(&mut reader, &mut file)
         .await
-        .map_err(|_| ProcessError::retryable("input object streaming failed"))?;
-    file.flush()
-        .await
-        .map_err(|_| ProcessError::retryable("input workspace flush failed"))?;
+        .map_err(|error| {
+            if io_error_is_disk_full(&error) {
+                ProcessError::disk_pressure("input object streaming failed: disk space exhausted")
+            } else {
+                ProcessError::retryable("input object streaming failed")
+            }
+        })?;
+    file.flush().await.map_err(|error| {
+        if io_error_is_disk_full(&error) {
+            ProcessError::disk_pressure("input workspace flush failed: disk space exhausted")
+        } else {
+            ProcessError::retryable("input workspace flush failed")
+        }
+    })?;
     drop(file);
     if copied > download_limit {
         return Err(ProcessError::permanent(
@@ -1183,14 +1432,14 @@ async fn process_object(
             &job_id,
             bitrate_kbps,
         )
-        .map_err(|error| ProcessError::permanent(format!("audio Opus encoding failed: {error}"))),
+        .map_err(|error| map_encode_error("Opus", error)),
         AudioCodec::Aac => dantalian::audio_codec::encode_aac_file_with_bitrate(
             input_for_encoder,
             output_for_encoder,
             &source_extension,
             bitrate_kbps,
         )
-        .map_err(|error| ProcessError::permanent(format!("audio AAC encoding failed: {error}"))),
+        .map_err(|error| map_encode_error("AAC", error)),
     });
     tokio::select! {
         joined = &mut encode_join => {
@@ -1689,6 +1938,188 @@ mod tests {
         let removed_now = sweep_stale_workspaces(&root, ttl, stale_modified, &HashSet::new());
         assert_eq!(removed_now, 0);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn disk_capacity_formula_matches_processor_limits() {
+        let gib = 1024 * 1024 * 1024;
+        let mib = 1024 * 1024;
+        assert_eq!(
+            required_free_disk_bytes(DEFAULT_MAX_TEMP_BYTES, 1, DEFAULT_MIN_FREE_BYTES),
+            Some(4 * gib + 512 * mib),
+            "default concurrency 1 needs 4 GiB + 512 MiB free"
+        );
+        assert_eq!(
+            required_free_disk_bytes(DEFAULT_MAX_TEMP_BYTES, 2, DEFAULT_MIN_FREE_BYTES),
+            Some(8 * gib + 512 * mib),
+            "two workers need two worst-case workspaces plus headroom"
+        );
+        assert_eq!(
+            required_free_disk_bytes(u64::MAX, 2, 0),
+            None,
+            "overflow must be rejected rather than wrapping"
+        );
+        assert!(required_free_disk_bytes(0, 1, 0).is_some());
+    }
+
+    #[test]
+    fn disk_pressure_errors_are_retryable_with_distinct_backoff() {
+        let pressure = ProcessError::disk_pressure("audio processor disk headroom");
+        assert!(pressure.is_retryable());
+        assert!(pressure.is_disk_pressure());
+        assert_eq!(pressure.class(), "retryable");
+        assert_eq!(pressure.backoff_seconds(), DISK_PRESSURE_BACKOFF_SECONDS);
+        assert_eq!(pressure.backoff_seconds(), 300);
+
+        let transient = ProcessError::retryable("network");
+        assert!(transient.is_retryable());
+        assert!(!transient.is_disk_pressure());
+        assert_eq!(transient.backoff_seconds(), 60);
+
+        let permanent = ProcessError::permanent("bad input");
+        assert!(!permanent.is_retryable());
+        assert_eq!(permanent.backoff_seconds(), 0);
+
+        assert!(message_is_disk_full(
+            "No space left on device (os error 28)"
+        ));
+        assert!(message_is_disk_full("failed: disk full"));
+        assert!(!message_is_disk_full("invalid data"));
+        let no_space = std::io::Error::from_raw_os_error(28);
+        assert!(io_error_is_disk_full(&no_space));
+    }
+
+    #[test]
+    fn secret_file_variables_resolve_and_direct_env_wins() {
+        let root = unique_test_root("dantalian-secret-file-test");
+        let token_path = root.join("processor-token");
+        fs::write(&token_path, b"  file-token-value\n").unwrap();
+        let secret_path = root.join("wasabi-secret");
+        fs::write(&secret_path, b"file-wasabi-secret\n").unwrap();
+
+        let mut map = base_map();
+        map.remove("DANTALIAN_API_TOKEN");
+        map.insert(
+            "DANTALIAN_PROCESSOR_TOKEN_FILE".to_string(),
+            token_path.to_string_lossy().to_string(),
+        );
+        let config = config_from(&map).expect("processor token from file");
+        assert_eq!(config.api_token, "file-token-value");
+        assert_eq!(config.route, RouteKind::InternalPool);
+
+        map.insert(
+            "DANTALIAN_PROCESSOR_TOKEN".to_string(),
+            "direct-token-value".to_string(),
+        );
+        let direct = config_from(&map).expect("direct token wins over file");
+        assert_eq!(direct.api_token, "direct-token-value");
+
+        let mut wasabi = base_map();
+        wasabi.remove("WASABI_SECRET_ACCESS_KEY");
+        wasabi.insert(
+            "WASABI_SECRET_ACCESS_KEY_FILE".to_string(),
+            secret_path.to_string_lossy().to_string(),
+        );
+        let config = config_from(&wasabi).expect("wasabi secret from file");
+        assert_eq!(config.s3_secret_key, "file-wasabi-secret");
+
+        let mut missing = base_map();
+        missing.remove("WASABI_SECRET_ACCESS_KEY");
+        missing.insert(
+            "WASABI_SECRET_ACCESS_KEY_FILE".to_string(),
+            root.join("does-not-exist").to_string_lossy().to_string(),
+        );
+        assert!(config_from(&missing).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn capacity_and_workspace_root_configuration_is_validated() {
+        let mut map = base_map();
+        map.insert(
+            "DANTALIAN_PROCESSOR_MAX_INPUT_BYTES".to_string(),
+            "1000".to_string(),
+        );
+        map.insert(
+            "DANTALIAN_PROCESSOR_MAX_TEMP_BYTES".to_string(),
+            "999".to_string(),
+        );
+        assert!(
+            config_from(&map).is_err(),
+            "max temp must cover at least the max input"
+        );
+
+        let mut zero = base_map();
+        zero.insert(
+            "DANTALIAN_PROCESSOR_MAX_INPUT_BYTES".to_string(),
+            "0".to_string(),
+        );
+        assert!(config_from(&zero).is_err());
+
+        let mut root = base_map();
+        root.insert(
+            "DANTALIAN_PROCESSOR_TMP_DIR".to_string(),
+            std::path::MAIN_SEPARATOR.to_string(),
+        );
+        assert!(config_from(&root).is_err(), "filesystem root is unsafe");
+        assert!(validate_tmp_dir(Path::new("relative-work")).is_ok());
+    }
+
+    #[test]
+    fn workspace_lock_protects_active_and_sweeps_crash_orphans() {
+        let root = unique_test_root("dantalian-workspace-lock-test");
+        let registry: ActiveWorkspaces = Arc::new(Mutex::new(HashSet::new()));
+        let active_path = unique_workspace_dir(&root, "activejob", 1);
+        fs::create_dir_all(&active_path).unwrap();
+        let guard = WorkspaceGuard::acquire(active_path.clone(), registry.clone())
+            .expect("workspace lock acquired");
+
+        // Even with a zero stale TTL and a future evaluation time, a live lock
+        // protects the workspace from another process's startup sweep.
+        let removed = sweep_stale_workspaces(
+            &root,
+            Duration::from_secs(0),
+            SystemTime::now() + Duration::from_secs(10),
+            &HashSet::new(),
+        );
+        assert_eq!(removed, 0, "locked workspace must not be swept");
+        assert!(active_path.exists());
+
+        // Dropping the guard releases the lock and removes its own directory.
+        drop(guard);
+        assert!(!active_path.exists(), "normal cleanup removes workspace");
+
+        // A fresh workspace whose owner crashed (marker exists, lock is no
+        // longer held) is reclaimed on startup without waiting for the TTL.
+        let orphan = unique_workspace_dir(&root, "crashedjob", 2);
+        fs::create_dir_all(&orphan).unwrap();
+        fs::write(orphan.join(WORKSPACE_LOCK_FILE), b"").unwrap();
+        let removed = sweep_stale_workspaces(
+            &root,
+            Duration::from_secs(3600),
+            SystemTime::now(),
+            &HashSet::new(),
+        );
+        assert_eq!(removed, 1, "unlocked orphan workspace is swept");
+        assert!(!orphan.exists());
+
+        // A fresh workspace without a lock marker (legacy/unknown) is kept
+        // until the stale TTL; unrelated directories/files are never touched.
+        let legacy_fresh = root.join("dantalian-audio-legacy");
+        let unrelated = root.join("user-media");
+        fs::create_dir_all(&legacy_fresh).unwrap();
+        fs::create_dir_all(&unrelated).unwrap();
+        fs::write(unrelated.join("photo.jpg"), b"keep").unwrap();
+        let removed = sweep_stale_workspaces(
+            &root,
+            Duration::from_secs(3600),
+            SystemTime::now(),
+            &HashSet::new(),
+        );
+        assert_eq!(removed, 0);
+        assert!(legacy_fresh.exists());
+        assert!(unrelated.join("photo.jpg").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

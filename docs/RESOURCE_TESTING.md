@@ -45,8 +45,12 @@ no real Wasabi bucket, and no non-loopback network access are involved.
    a wrong token gets `401`.
 4. **Real processor.** Launches `target/release/audio_processor` (falling
    back to `target/debug`, or `--binary`) with `CONCURRENCY=1`, poll interval
-   1 s, small `MIN_FREE_BYTES` (64 MiB), generous input/temp caps, and loopback
-   `WASABI_*` endpoint/bucket/credentials. Or runs an OCI image (below).
+   1 s, small `MIN_FREE_BYTES` (64 MiB), input/temp caps of at least 3 GiB / 4 GiB,
+   and loopback `WASABI_*` endpoint/bucket/credentials. Or runs an OCI image
+   (below). The smaller `MIN_FREE_BYTES` is a test override; the processor
+   still runs the same production preflight (`concurrency × MAX_TEMP_BYTES +
+   MIN_FREE_BYTES`), so the harness checks and requires that free space before
+   generating its WAV. Do not use these test values in deployment.
 5. **Sampling.** While the job runs it samples peak RSS every
    `--sample-interval-seconds` (default 0.1 s): `/proc/<pid>/status` `VmRSS`
    plus child processes and `VmHWM` in direct mode; engine `stats` in
@@ -77,7 +81,12 @@ to 192. AAC needs the `native` feature build (the default for the binary).
 
   or an OCI image containing `audio_processor` (see
   [OCI_CONTAINERS.md](OCI_CONTAINERS.md)).
-- Free disk: roughly input + output + headroom (see sizing below).
+- Free disk: the real preflight (default `MAX_TEMP_BYTES=4 GiB` +
+  `MIN_FREE_BYTES`; the harness uses a 64 MiB headroom) plus the harness's
+  synthetic input/output copies and margin (see sizing below). Large synthetic
+  inputs (512 MiB and above) need a disk-backed temp area with several GiB
+  free (≈4.6–7 GiB+ depending on size); a tmpfs is neither required nor
+  recommended.
 
 ## Run it
 
@@ -97,7 +106,8 @@ python3 scripts/load_test_audio_processor.py --duration-seconds 1800 --max-rss-m
 
 Rootless Podman / Docker with hard limits — the loopback mocks are reached
 with `--network host` (Linux), and the processor temp dir is a bind-mounted
-host directory so the health file and cleanup remain observable:
+host directory (the disk-backed equivalent of the generic sample's named
+`/work` volume, so the health file and cleanup remain observable):
 
 ```sh
 podman build -f container/Dockerfile -t dantalian-audio-processor:loadtest .
@@ -134,19 +144,55 @@ codec/bitrate, concurrency, and sampling method to any number you publish.
 
 ## Disk sizing
 
-The processor workspace holds the downloaded input and the encoded output
-side by side, so budget:
+The processor workspace is **disk-backed** (generic sample: named volume
+`/work`, `DANTALIAN_PROCESSOR_TMP_DIR=/work`), not tmpfs/memory-backed, so
+large inputs do not consume RAM. The downloaded input and the encoded
+output sit side by side in the workspace; `MAX_TEMP_BYTES` (default
+4 GiB) caps their **combined** size per job, not the whole disk.
+
+Production preflight (before a job starts, the processor requires):
+
+```text
+free space ≥ effective_concurrency × MAX_TEMP_BYTES + MIN_FREE_BYTES
+```
+
+With defaults (concurrency 1, 4 GiB, 512 MiB) that is **4.5 GiB
+(4608 MiB) free**; provision the volume with margin (≥5 GiB recommended).
+For concurrency `N`: `N × 4 GiB + 512 MiB`. A 3 GiB input
+(`MAX_INPUT_BYTES` default) fits the 4 GiB combined cap only when the
+encoded output is at most ~1 GiB; for larger outputs raise
+`MAX_TEMP_BYTES` and size the volume to match. The test harness overrides
+`MIN_FREE_BYTES`/caps (above), so keep its own needs separate:
 
 - Input: `duration × sample_rate × 2 channels × 2 bytes`
   (600 s @ 48 kHz ≈ 115 MB; 1800 s ≈ 346 MB).
 - Output: `bitrate_kbps × 1000 / 8 × duration`
   (192 kbps × 600 s ≈ 14 MB).
-- Plus `--min-free-mb` headroom (64 MiB in the test) and workdir overhead
-  (the harness also stores its input copy and the uploaded output copy).
+- Plus harness copies (its input copy and the uploaded output copy) and
+  workdir overhead.
 
-Rule of thumb: keep at least **input + output + 25%** free on the temp
-filesystem, and set `DANTALIAN_PROCESSOR_MIN_FREE_BYTES` accordingly in
-real deployments (default 512 MiB).
+Rule of thumb for the harness: keep at least **MAX_TEMP_BYTES +
+MIN_FREE_BYTES + synthetic input + output + 25%** free on the temp
+filesystem. The harness now enforces this before generating input (it exits
+2 with a setup error otherwise). For real deployments use the preflight
+formula above; disk pressure is a retryable failure with 300 s backoff and
+processor-side claim pausing, bounded by the server's max 3 attempts
+(AUDIO_PROCESSOR.md §1/§4.1; implementation and unit tests landed with the
+Quadlet temporary-area change).
+
+### Synthetic input sizes (48 kHz stereo 16-bit WAV = 192,000 bytes/s)
+
+| Target size | `--duration-seconds` | Notes |
+| --- | --- | --- |
+| ~100 MiB | 546 | 546 × 192,000 ≈ 104.8 MB |
+| >512 MiB | 2802 or 2803 | 2802 s ≈ 512.8 MiB; 2803 s crosses 513 MiB |
+| ~1 GiB | 5592 | 5592 × 192,000 ≈ 1.00 GiB |
+| near 3 GiB (input cap) | 16777 | ≈ the default `MAX_INPUT_BYTES` ceiling; only fits when encoded output stays under the remaining ~1 GiB of the 4 GiB combined cap |
+
+Actual large runs (512 MiB and above, let alone near 3 GiB) were **not
+executed** in the current development environment; the duration math
+above is arithmetic, not a measured result. Record binary version,
+conditions, and the JSON report before quoting any outcome.
 
 ## Interpreting the report
 
@@ -180,6 +226,9 @@ engine, or disk), `130` interrupted. Temp dirs are removed unless
 - Full runs are Linux-only in practice. On the Windows development host
   only `python -m py_compile` / `bash -n` syntax validation was performed;
   treat a Windows end-to-end run as unverified until someone records one.
+- Large-input runs (≥512 MiB synthetic WAV, and the 4.5 GiB preflight
+  sizing) have not been executed in this environment; they are documented
+  procedures, not measured results.
 
 ## Related
 

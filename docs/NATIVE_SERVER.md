@@ -128,8 +128,8 @@ Server プロファイルではメディア本体をサーバーが中継せず�
 | `DANTALIAN_CACHE_DIR` | `{DATA_DIR}/cache`（コンテナでは `/cache`） | ローカルキャッシュ置き場。正本（source of truth）ではありません |
 | `DANTALIAN_CACHE_MAX_MB` | `512` | キャッシュ上限。超過分は古いファイルから削除されます（§7。シンボリックリンクは辿りません） |
 | アップロード一時領域 | `{DATA_DIR}/uploads` | Local のチャンク送信一時領域（Server の presigned 経路では不使用） |
-| Audio Processor 同時実行数 | `1` | 外部プロセス側の設定（[AUDIO_PROCESSOR.md](AUDIO_PROCESSOR.md)） |
-| コンテナのメモリ／CPU | メモリ 512 MiB／1 CPU（Quadlet サンプル値） | Podman 側の制限は [OCI_CONTAINERS.md](OCI_CONTAINERS.md) §5 |
+| Audio Processor 同時実行数 | `1` | 外部プロセス側の設定（[AUDIO_PROCESSOR.md](AUDIO_PROCESSOR.md)）。一時領域はディスク上の `/work`（汎用サンプル）で、ジョブ開始時に `同時実行数 × MAX_TEMP（既定 4 GiB）+ MIN_FREE（既定 512 MiB）` の空きを事前チェックします（既定で 4.5 GiB。[AUDIO_PROCESSOR.md](AUDIO_PROCESSOR.md) §4.1） |
+| コンテナのメモリ／CPU | 汎用サンプルでは固定値なし（任意） | Quadlet 汎用サンプルに固定制限はなく、制限は任意の systemd `[Service]` ディレクティブ（`MemoryHigh=` 等）で運用側が付けます（[OCI_CONTAINERS.md](OCI_CONTAINERS.md) §5） |
 
 ### バックグラウンド処理の違い（Local / Server）
 
@@ -154,7 +154,7 @@ Server プロファイルではメディア本体をサーバーが中継せず�
 
 - Local は従来どおりカレントディレクトリの `.env`（dotenvy）または環境変数から読み込みます。
 - サーバー運用の完全な設定例は [`.env.server.example`](../.env.server.example)、Local 既存項目を含む例は [`.env.sample`](../.env.sample) です。実値・本物のバケット名・ID をドキュメントやコミットに含めないでください。
-- コンテナでは環境ファイルは Podman の `EnvironmentFile`（Quadlet）で注入され、secret は `*_FILE` で `/config` 配下から読み込む形態を推奨します（[OCI_CONTAINERS.md](OCI_CONTAINERS.md)）。
+- コンテナでは環境ファイルを Podman の `EnvironmentFile`（Quadlet）で注入します。サーバーと Audio Processor では**ファイルを分け**（`dantalian.env` / `audio-processor.env`。汎用サンプル [`deploy/examples/quadlet/`](../deploy/examples/quadlet)）、秘密情報は Podman secrets を `/run/secrets/` へマウントし `*_FILE` で参照する形態を推奨します（[OCI_CONTAINERS.md](OCI_CONTAINERS.md) §4.3）。Processor 側の環境例は [`.env.server.example`](../.env.server.example) には含まれません（`deploy/examples/quadlet/audio-processor.env.example` が正本）。
 
 ---
 

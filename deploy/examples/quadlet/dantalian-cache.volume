@@ -1,0 +1,9 @@
+# Disposable cache volume for the Dantalian server.
+# Mounted at /cache (DANTALIAN_CACHE_DIR=/cache), bounded by
+# DANTALIAN_CACHE_MAX_MB (default 512). Safe to delete/recreate; not a source
+# of truth for media, DB, or backups.
+#
+# Ownership: the image creates /cache owned by uid/gid 10001.
+
+[Volume]
+VolumeName=dantalian-cache

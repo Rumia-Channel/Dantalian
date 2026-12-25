@@ -1,0 +1,15 @@
+# Generic rootless Podman network for the Dantalian sample.
+# Install into ~/.config/containers/systemd/ together with the .container files.
+#
+# The network is deliberately NOT internal: Dantalian needs egress to Wasabi/S3
+# and external metadata APIs, and the Audio Processor needs egress to Wasabi/S3.
+# Container DNS on this user-defined bridge resolves the ContainerName
+# "dantalian" to the server, which the processor uses as
+# DANTALIAN_INTERNAL_API_URL=http://dantalian:3000.
+# Host-specific networks belong to the operator/infrastructure repository;
+# this sample does not depend on any production domain, narou.rs container or
+# shared production network.
+
+[Network]
+NetworkName=dantalian
+Driver=bridge

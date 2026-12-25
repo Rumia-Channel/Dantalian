@@ -73,7 +73,7 @@ Worker 本番環境では全書籍ファイル（EPUB / PDF / ZIP）および 8 
 - [ ] `DANTALIAN_PROFILE=server` かつ `DANTALIAN_STORAGE_BACKEND=s3` で起動する（`local` 指定時は起動拒否が契約）。`DANTALIAN_API_TOKEN` と `DANTALIAN_PROCESSOR_TOKEN` は必須かつ別値である（`*_FILE` でも可）。
 - [ ] Wasabi の CORS がアプリ公開 Origin に対して設定済みである（§4 / [`docs/WASABI_AND_CORS.md`](WASABI_AND_CORS.md) §3）。バケットは非公開のままであること。
 - [ ] GHCR イメージは digest 固定で導入する（`ghcr.io/rumia-channel/dantalian` / `ghcr.io/rumia-channel/dantalian-audio-processor`）。可変タグ（`stable`）は自動更新と併用する場合のみとし、切り戻し先を記録する。
-- [ ] Quadlet デプロイの場合: linger が有効、`dantalian.network` 内で Processor が `http://dantalian:3000` へ到達できる、ポートは公開せず Cloudflare Tunnel + Access で保護する（`Host` が変わる場合は `DANTALIAN_PUBLIC_ORIGIN`）。
+- [ ] Quadlet デプロイの場合（汎用サンプル: [`deploy/examples/quadlet/`](../deploy/examples/quadlet)）: linger が有効、`dantalian.network` 内で Processor が `http://dantalian:3000` へ到達できる。汎用サンプルはループバック公開のみで固定リソース制限は入っていない。本番の公開方法（前段プロキシ等）・制限・自動更新ポリシーはインフラ側で決める（サンプルは特定 VPS・ドメインを前提にしない）。環境ファイルはサーバー／Processor で分離し、秘密情報は Podman secrets（`/run/secrets/`）＋`*_FILE` とする。Processor の `/work` はディスク上ボリュームで、既定設定なら事前チェックに 4.5 GiB 以上の空きが要る（[`docs/AUDIO_PROCESSOR.md`](AUDIO_PROCESSOR.md) §4.1）。前段が `Host` を変える場合は `DANTALIAN_PUBLIC_ORIGIN`。
 - [ ] スモーク確認: `/healthz`・`/readyz`・`/version`、認証付き `/api/system/status`（§2 のステータス項目）、短い音声での変換ジョブ完了（`queued → running → completed`）。
 - [ ] 更新前の DB バックアップ（Online Backup の世代）を確認済みで、切り戻し時にスキーマ v20 の互換性（additive のみ、古いバイナリでは開けない）を把握している（[`docs/OPERATIONS_BACKUP_RESTORE.md`](OPERATIONS_BACKUP_RESTORE.md)）。
-- [ ] 本番投入前に、各専用ドキュメント末尾の実装状態表で「契約のみ（配線待ち）」「未検証（実機確認が必要）」の項目が解消されていること。特に HTTP ルート配線と実機 E2E は未検証扱いのまま投入しないこと。
+- [ ] 本番投入前に、各専用ドキュメント末尾の実装状態表で「契約のみ（配線待ち）」「未検証（実機確認が必要）」の項目が解消されていること。特に実機 E2E（本物の Wasabi、Podman／Quadlet ランタイム、大容量入力）は未検証扱いのまま投入しないこと。汎用 Quadlet サンプルの静的検証（`bash scripts/test_quadlet_examples.sh --static`、Windows では `python scripts/check_quadlet_examples.py`）を実行すること。

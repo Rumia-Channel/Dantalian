@@ -1,7 +1,10 @@
 # syntax=docker/dockerfile:1
 #
 # Dantalian native server image (ghcr.io/rumia-channel/dantalian).
-# Rootless Podman/Quadlet deployment: see deploy/quadlet/.
+#
+# Generic rootless Podman/Quadlet samples live in deploy/examples/quadlet/.
+# Host-specific production infra (limits, tunnel, backup policy, etc.) belongs
+# to the operator's own infrastructure repository, not this application image.
 #
 # Defaults are fail-closed for server use: DANTALIAN_PROFILE=server with
 # BIND_ADDR=0.0.0.0 refuses to start without DANTALIAN_API_TOKEN.
@@ -22,8 +25,24 @@ ARG IMAGE_SOURCE=https://github.com/rumia-channel/dantalian
 
 FROM rust:1.96-bookworm AS builder
 WORKDIR /src
+# Dependency-cache layer: compile external crates once with placeholder local
+# sources. Source-only changes then reuse this layer from BuildKit/GHA cache
+# and only rebuild the dantalian crate, rather than all dependencies.
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir -p src/bin \
+    && : > src/lib.rs \
+    && : > src/main.rs \
+    && : > src/bin/memory_check.rs \
+    && : > src/bin/audio_processor.rs \
+    && : > src/bin/dantalian_migrate.rs \
+    && : > src/bin/preprocessor.rs \
+    && cargo build --release --locked --features native --bin dantalian
 COPY . .
-RUN cargo build --release --locked --features native --bin dantalian
+# Docker COPY preserves source mtimes, which may be older than the cached
+# dummy build; touch the real crate entry points so Cargo always rebuilds the
+# local crate (dependencies stay cached).
+RUN touch build.rs src/lib.rs src/main.rs src/bin/*.rs \
+    && cargo build --release --locked --features native --bin dantalian
 
 FROM debian:bookworm-slim AS runtime
 ARG IMAGE_VERSION
@@ -40,13 +59,18 @@ LABEL org.opencontainers.image.title="dantalian" \
       org.opencontainers.image.licenses="BSD-2-Clause" \
       org.opencontainers.image.vendor="Rumia-Channel"
 
+# Runtime dirs are owned by the non-root image user (uid/gid 10001). Fresh
+# named volumes at /data and /cache inherit this ownership from the image
+# directory, so no world-writable mode or recursive host chown is needed. /config is
+# image-owned for optional file-based configuration (Podman secrets are the
+# recommended mechanism for the Quadlet sample).
 RUN apt-get update \
     && apt-get install --no-install-recommends --yes ca-certificates libssl3 curl \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 dantalian \
     && useradd --uid 10001 --gid dantalian --home-dir /nonexistent --shell /usr/sbin/nologin dantalian \
     && install -d -m 0755 /app \
-    && install -d -m 0755 /data /cache \
+    && install -d -m 0750 /data /cache \
     && install -d -m 0700 /config \
     && chown dantalian:dantalian /data /cache /config
 

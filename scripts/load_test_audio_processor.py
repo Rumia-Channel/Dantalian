@@ -645,7 +645,7 @@ def build_processor_env(args, api_port, s3_port, proc_tmp, input_size, endpoint_
         'DANTALIAN_PROCESSOR_CONCURRENCY': '1',
         'DANTALIAN_PROCESSOR_LEASE_SECONDS': str(args.lease_seconds),
         'DANTALIAN_PROCESSOR_MAX_INPUT_BYTES': str(max(3 * GIB, input_size * 2)),
-        'DANTALIAN_PROCESSOR_MAX_TEMP_BYTES': str(max(4 * GIB, input_size * 3 + output_estimate)),
+        'DANTALIAN_PROCESSOR_MAX_TEMP_BYTES': str(max(4 * GIB, input_size * 3 + output_estimate)),  # keep in sync with disk precheck below
         'DANTALIAN_PROCESSOR_MIN_FREE_BYTES': str(int(args.min_free_mb) * 1024 * 1024),
         'DANTALIAN_PROCESSOR_POLL_INTERVAL_SECONDS': '1',
         'DANTALIAN_PROCESSOR_POLL_MAX_SECONDS': '2',
@@ -687,15 +687,21 @@ def run_loadtest(args, workdir):
             raise SetupError('audio_processor binary is not executable: ' + str(binary))
     expected_input = int(args.duration_seconds) * int(args.sample_rate) * 4
     output_estimate = int(args.bitrate_kbps) * 1000 // 8 * int(args.duration_seconds)
-    needed = expected_input + output_estimate
+    # The processor preflights concurrency x MAX_TEMP_BYTES + MIN_FREE_BYTES on
+    # its workspace volume. The harness also stages the synthetic input and
+    # output artefacts on the same filesystem here, so require headroom for all
+    # of them before generating the WAV (otherwise the processor would fail
+    # fast with disk pressure and the RSS measurement would be meaningless).
+    max_temp_for_run = max(4 * GIB, expected_input * 3 + output_estimate)
+    needed = max_temp_for_run + int(args.min_free_mb) * 1024 * 1024 + expected_input + output_estimate
     try:
         free = shutil.disk_usage(workdir).free
     except OSError:
         free = None
-    if free is not None and free < needed + int(args.min_free_mb) * 1024 * 1024:
+    if free is not None and free < needed:
         raise SetupError(
-            'insufficient free disk for synthetic input plus encoded output: need about '
-            + '%d bytes, have %d' % (needed, free))
+            'insufficient free disk for load test (processor preflight needs MAX_TEMP_BYTES + MIN_FREE_BYTES on the workspace filesystem, '
+            + 'plus synthetic input/output here): need about %d bytes, have %d' % (needed, free))
     input_size = generate_wav(input_path, args.duration_seconds, args.sample_rate)
     state = LoadTestState(args.token, args.codec, input_path, output_path,
                           simulate_lease_lost=args.simulate_lease_lost)
