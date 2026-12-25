@@ -211,7 +211,18 @@ pub async fn update_settings(
         )
     })?;
     if audio_encoding_settings_changed {
-        state.audio_encoding_notify.notify_one();
+        if state.is_server() {
+            let scan_state = state.clone();
+            tokio::spawn(async move {
+                if let Err(error) =
+                    crate::api::audio_jobs::enqueue_all_data_saver_jobs(&scan_state).await
+                {
+                    tracing::warn!("data saver scan after settings update failed: {error}");
+                }
+            });
+        } else {
+            state.audio_encoding_notify.notify_one();
+        }
     }
     Ok(Json(public_settings(&state.db)))
 }

@@ -175,11 +175,14 @@ pub async fn sign_part(_req: Request, ctx: RouteContext<()>) -> Result<Response>
         Err(error) => return error_response(AppError::Storage(error.to_string())),
     };
     let storage = WasabiStorage::new(config);
-    let upload_url = match storage.presigned_upload_part_url(
-        &session.object_key,
-        &session.provider_upload_id,
-        part_number,
-    ) {
+    let upload_url = match storage
+        .presigned_upload_part_url(
+            &session.object_key,
+            &session.provider_upload_id,
+            part_number,
+        )
+        .await
+    {
         Ok(url) => url,
         Err(error) => return error_response(error),
     };

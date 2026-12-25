@@ -441,7 +441,7 @@ impl MultipartUploadStorage for WasabiClient {
         self.multipart_create(key, content_type).await
     }
 
-    fn presigned_upload_part_url(
+    async fn presigned_upload_part_url(
         &self,
         key: &str,
         upload_id: &str,

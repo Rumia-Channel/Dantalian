@@ -998,14 +998,23 @@ pub async fn upload_cd_track_audio(
 
     let audio_dir = state.audio_dir.as_str();
     let chunk_info = chunk.validate().map_err(|_| StatusCode::BAD_REQUEST)?;
+    if state.is_server() && chunk_info.is_some() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
 
     let audio_max = crate::api::upload_limit_bytes(
         &state,
         crate::api::KEY_UPLOAD_AUDIO_MB,
         crate::api::AUDIO_MAX_BYTES,
     );
+    let audio_max = if state.is_server() {
+        audio_max.min(crate::api::server_upload::SERVER_DIRECT_UPLOAD_MAX_BYTES)
+    } else {
+        audio_max
+    };
     let mut file_hash: Option<String> = None;
     let mut file_name: Option<String> = None;
+    let mut server_upload_payload: Option<(Vec<u8>, String)> = None;
 
     while let Some(mut field) = multipart
         .next_field()
@@ -1021,6 +1030,10 @@ pub async fn upload_cd_track_audio(
         let data = crate::api::upload_chunks::read_field_limited(&mut field, read_limit)
             .await
             .map_err(|_| StatusCode::BAD_REQUEST)?;
+        if state.is_server() {
+            server_upload_payload = Some((data, name));
+            continue;
+        }
         let (saved_name, _ext) = match chunk_info.as_ref() {
             Some(info) => match crate::api::upload_chunks::store_chunk(
                 state.uploads_dir.as_str(),
@@ -1062,6 +1075,59 @@ pub async fn upload_cd_track_audio(
         file_name = Some(name);
     }
 
+    if let Some((bytes, original_name)) = server_upload_payload {
+        if file_hash.is_some() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let uploaded =
+            crate::api::server_upload::store_audio(&state, &bytes, &original_name, audio_max)
+                .await
+                .map_err(|error| {
+                    tracing::warn!(
+                        track_id,
+                        cd_id,
+                        "Server audio staging/upload failed: {error}"
+                    );
+                    if error.contains("Unsupported")
+                        || error.contains("too large")
+                        || error.contains("valid")
+                    {
+                        StatusCode::BAD_REQUEST
+                    } else {
+                        StatusCode::BAD_GATEWAY
+                    }
+                })?;
+        let hash = uploaded.saved_name.clone();
+        let fname = original_name;
+        let db = state.db.clone();
+        let t_hash = hash.clone();
+        let t_name = fname.clone();
+        let update_result = tokio::task::spawn_blocking(move || {
+            db.update_track_audio(track_id, Some(&t_hash), Some(&t_name))
+        })
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR);
+        if let Err(status) = update_result {
+            uploaded.cleanup();
+            return Err(status);
+        }
+        let metadata =
+            extract_and_save_metadata(&state, track_id, cd_id, uploaded.staging_path.clone()).await;
+        uploaded.cleanup();
+        if let Err(error) =
+            crate::api::audio_jobs::enqueue_data_saver_jobs(&state, &hash, &uploaded.extension)
+                .await
+        {
+            tracing::warn!(track_id, cd_id, file_hash = %hash, "data saver job scheduling deferred: {error}");
+        }
+        return Ok(Json(serde_json::json!({
+            "file_hash": hash,
+            "file_name": fname,
+            "metadata": metadata,
+        })));
+    }
+
     let (hash, fname) = match (file_hash, file_name) {
         (Some(h), Some(n)) => (h, n),
         _ => return Err(StatusCode::BAD_REQUEST),
@@ -1077,7 +1143,8 @@ pub async fn upload_cd_track_audio(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    let metadata = extract_and_save_metadata(&state, track_id, cd_id, &hash).await;
+    let source_path = std::path::PathBuf::from(state.audio_dir.as_str()).join(&hash);
+    let metadata = extract_and_save_metadata(&state, track_id, cd_id, source_path).await;
     state.audio_encoding_notify.notify_one();
 
     Ok(Json(serde_json::json!({
@@ -1091,9 +1158,8 @@ async fn extract_and_save_metadata(
     state: &AppState,
     track_id: i64,
     cd_id: i64,
-    file_hash: &str,
+    path: std::path::PathBuf,
 ) -> Option<serde_json::Value> {
-    let path = std::path::PathBuf::from(state.audio_dir.as_str()).join(file_hash);
     let path_for_task = path.clone();
 
     let extracted =
@@ -1102,12 +1168,7 @@ async fn extract_and_save_metadata(
         {
             Ok(Ok(meta)) => meta,
             Ok(Err(e)) => {
-                tracing::debug!(
-                    track_id,
-                    file_hash,
-                    "Audio metadata extraction failed: {}",
-                    e
-                );
+                tracing::debug!(track_id, "Audio metadata extraction failed: {}", e);
                 return None;
             }
             Err(e) => {
@@ -1342,8 +1403,17 @@ pub async fn delete_cd_track_audio(
     }
     if let Some(track) = track {
         if let Some(ref hash) = track.file_hash {
-            let path = format!("{}/{}", audio_dir, hash);
-            let _ = fs::remove_file(&path).await;
+            if state.is_server() {
+                crate::api::server_upload::delete_original_audio(
+                    &state,
+                    hash,
+                    track.file_name.as_deref(),
+                )
+                .await;
+            } else {
+                let path = format!("{}/{}", audio_dir, hash);
+                let _ = fs::remove_file(&path).await;
+            }
         }
     }
 
@@ -1484,7 +1554,15 @@ pub async fn upload_cd_cover(
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash),
         ext
     );
-    let object_key = format!("images/{filename}");
+    let object_key = state
+        .object_storage
+        .storage_key(&format!("images/{filename}"))
+        .map_err(|error| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": error.to_string()})),
+            )
+        })?;
     state
         .object_storage
         .put_object(&object_key, &ct, &bytes)
@@ -1508,7 +1586,9 @@ pub async fn upload_cd_cover(
 
     if let Some(old) = &cd.cover_url {
         if old != &filename {
-            let _ = state.object_storage.delete(&format!("images/{old}")).await;
+            if let Ok(key) = state.object_storage.storage_key(&format!("images/{old}")) {
+                let _ = state.object_storage.delete(&key).await;
+            }
         }
     }
 
@@ -1536,7 +1616,9 @@ pub async fn delete_cd_cover(
         })?;
 
     if let Some(old) = &cd.cover_url {
-        let _ = state.object_storage.delete(&format!("images/{old}")).await;
+        if let Ok(key) = state.object_storage.storage_key(&format!("images/{old}")) {
+            let _ = state.object_storage.delete(&key).await;
+        }
     }
 
     state.db.update_cd_cover_url(id, None).map_err(|e| {

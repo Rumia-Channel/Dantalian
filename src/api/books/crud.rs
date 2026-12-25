@@ -325,7 +325,15 @@ pub async fn upload_cover(
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash),
         ext
     );
-    let object_key = format!("images/{filename}");
+    let object_key = state
+        .object_storage
+        .storage_key(&format!("images/{filename}"))
+        .map_err(|error| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": error.to_string()})),
+            )
+        })?;
     state
         .object_storage
         .put_object(&object_key, &ct, &bytes)
@@ -349,7 +357,9 @@ pub async fn upload_cover(
 
     if let Some(old) = &book.cover_url {
         if old != &filename {
-            let _ = state.object_storage.delete(&format!("images/{old}")).await;
+            if let Ok(key) = state.object_storage.storage_key(&format!("images/{old}")) {
+                let _ = state.object_storage.delete(&key).await;
+            }
         }
     }
     Ok(Json(serde_json::json!({"cover_url": filename})))
@@ -376,7 +386,9 @@ pub async fn delete_cover(
         })?;
 
     if let Some(old) = &book.cover_url {
-        let _ = state.object_storage.delete(&format!("images/{old}")).await;
+        if let Ok(key) = state.object_storage.storage_key(&format!("images/{old}")) {
+            let _ = state.object_storage.delete(&key).await;
+        }
     }
 
     state.db.update_book_cover_url(id, None).map_err(|e| {
@@ -416,12 +428,27 @@ pub async fn upload_epub(
             Json(serde_json::json!({"error": "Invalid upload chunk parameters"})),
         )
     })?;
+    if state.is_server() && chunk_info.is_some() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "the Server endpoint does not accept native chunked uploads",
+                "code": "chunked_upload_unsupported",
+                "hint": "use the presigned multipart upload endpoints for large media"
+            })),
+        ));
+    }
 
     let file_max = crate::api::upload_limit_bytes(
         &state,
         crate::api::KEY_UPLOAD_FILE_MB,
         crate::api::EPUB_MAX_BYTES,
     );
+    let file_max = if state.is_server() {
+        file_max.min(crate::api::server_upload::SERVER_DIRECT_UPLOAD_MAX_BYTES)
+    } else {
+        file_max
+    };
     let mut data: Option<Vec<u8>> = None;
     let mut chunked_path: Option<(std::path::PathBuf, std::path::PathBuf)> = None;
     let mut original_name: Option<String> = None;
@@ -484,6 +511,45 @@ pub async fn upload_epub(
     }
 
     let original_name = original_name.unwrap_or_else(|| "upload.epub".to_string());
+
+    if state.is_server() {
+        let bytes = data.ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "No file uploaded"})),
+            )
+        })?;
+        let uploaded =
+            crate::api::server_upload::store_epub(&state, &bytes, &original_name, file_max)
+                .await
+                .map_err(|error| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({"error": error})),
+                    )
+                })?;
+        let saved_name = uploaded.saved_name.clone();
+        let db_result = state.db.add_book_file(id, &saved_name, &original_name);
+        uploaded.cleanup();
+        if let Err(error) = db_result {
+            if matches!(state.db.count_books_by_epub_hash(&saved_name), Ok(0)) {
+                if let Ok(key) = state
+                    .object_storage
+                    .storage_key(&format!("epubs/{saved_name}"))
+                {
+                    let _ = state.object_storage.delete(&key).await;
+                }
+            }
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": error.to_string()})),
+            ));
+        }
+        return Ok(Json(serde_json::json!({
+            "file_hash": saved_name,
+            "file_name": original_name,
+        })));
+    }
 
     let (saved_name, _ext) = if let Some((path, cleanup_dir)) = chunked_path {
         let result = crate::external::save_uploaded_file_path(
@@ -578,9 +644,20 @@ pub async fn delete_epub(
         )
     })? == 0
     {
-        let path = std::path::Path::new(state.epubs_dir.as_str()).join(&hash);
-        if let Err(error) = std::fs::remove_file(path) {
-            tracing::warn!(book_id = id, %hash, %error, "Failed to remove unreferenced book file");
+        if state.is_server() {
+            if let Ok(key) = state.object_storage.storage_key(&format!("epubs/{hash}")) {
+                match state.object_storage.delete(&key).await {
+                    Ok(()) | Err(crate::application::error::AppError::NotFound) => {}
+                    Err(error) => {
+                        tracing::warn!(book_id = id, %hash, %error, "Failed to remove unreferenced book object");
+                    }
+                }
+            }
+        } else {
+            let path = std::path::Path::new(state.epubs_dir.as_str()).join(&hash);
+            if let Err(error) = std::fs::remove_file(path) {
+                tracing::warn!(book_id = id, %hash, %error, "Failed to remove unreferenced book file");
+            }
         }
     }
 

@@ -1,3 +1,4 @@
+pub mod audio_jobs;
 pub mod authors;
 mod book_files;
 pub mod books;
@@ -6,6 +7,7 @@ pub mod cd_metadata;
 pub mod cds;
 pub mod copies;
 pub mod labels;
+pub mod multipart_uploads;
 pub mod narou_retirement;
 pub mod playlists;
 pub mod reader_navigation;

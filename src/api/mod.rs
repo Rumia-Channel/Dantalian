@@ -1,4 +1,5 @@
-pub(crate) mod audio;
+pub mod audio;
+pub mod audio_jobs;
 pub(crate) mod authors;
 pub(crate) mod books;
 pub(crate) mod borrowers;
@@ -8,13 +9,17 @@ pub(crate) mod dlsite;
 pub(crate) mod error;
 pub(crate) mod grand_series;
 pub(crate) mod labels;
+pub mod media;
 pub(crate) mod media_sync;
+pub mod multipart;
 pub(crate) mod narou;
 pub(crate) mod playlists;
 pub(crate) mod reader_navigation;
 pub(crate) mod series;
+pub(crate) mod server_upload;
 pub(crate) mod settings;
 pub(crate) mod storage_locations;
+pub mod system;
 pub(crate) mod track_access;
 pub(crate) mod tracks;
 pub(crate) mod upload_chunks;
@@ -57,21 +62,86 @@ pub fn cleanup_stale_uploads(uploads_dir: &str) {
 
 /// フロントエンド (`static/js/auth.js`) が認証要否を判定するための公開エンドポイント。
 async fn health(State(state): State<crate::AppState>) -> axum::Json<serde_json::Value> {
+    let capabilities = if state.is_server() {
+        serde_json::json!({
+            "presigned_multipart": true,
+            "local_upload_limits": false,
+            "media_sync": false,
+            "backup": true,
+            "audio_data_saver": "queue",
+            "server_audio_jobs": true,
+        })
+    } else {
+        serde_json::json!({
+            "presigned_multipart": false,
+            "local_upload_limits": true,
+            "media_sync": true,
+            "backup": true,
+            "audio_data_saver": "inprocess",
+            "server_audio_jobs": false,
+        })
+    };
     axum::Json(serde_json::json!({
         "ok": true,
         "version": env!("CARGO_PKG_VERSION"),
         "authentication_required": state.auth.required(),
+        "runtime": "native",
+        "profile": state.profile.as_str(),
+        "storage": if state.object_storage.is_s3() { "s3" } else { "local" },
+        "capabilities": capabilities,
     }))
 }
 
 pub fn routes() -> axum::Router<crate::AppState> {
     axum::Router::new()
         .route("/health", get(health))
+        .route("/system/status", get(system::status))
         .route("/reader-navigation", get(reader_navigation::get))
         .route("/narou/connection", get(narou::connection))
         .route("/narou/novels/{id}/epub", get(narou::epub))
-        .route("/audio/stream/{file_hash}", get(audio::stream))
+        .route(
+            "/audio/stream/{file_hash}",
+            get(audio::stream).head(audio::stream),
+        )
         .route("/audio/playability/{file_hash}", get(audio::playability))
+        .route("/audio/jobs", post(audio_jobs::create))
+        .route("/audio/jobs/claim", post(audio_jobs::claim_pool))
+        .route("/audio/jobs/renew", post(audio_jobs::renew))
+        .route("/audio/jobs/complete", post(audio_jobs::complete))
+        .route("/audio/jobs/fail", post(audio_jobs::fail))
+        .route("/audio/jobs/{id}", get(audio_jobs::get_job))
+        .route("/audio/jobs/{id}/retry", post(audio_jobs::retry))
+        .route("/internal/audio/jobs/claim", post(audio_jobs::claim_pool))
+        .route("/internal/audio/jobs/renew", post(audio_jobs::renew))
+        .route("/internal/audio/jobs/complete", post(audio_jobs::complete))
+        .route("/internal/audio/jobs/fail", post(audio_jobs::fail))
+        .route(
+            "/internal/audio/jobs/{id}/claim",
+            post(audio_jobs::claim_by_id),
+        )
+        .route(
+            "/internal/audio/jobs/{id}/renew",
+            post(audio_jobs::renew_by_id),
+        )
+        .route(
+            "/internal/audio/jobs/{id}/complete",
+            post(audio_jobs::complete_by_id),
+        )
+        .route(
+            "/internal/audio/jobs/{id}/fail",
+            post(audio_jobs::fail_by_id),
+        )
+        .route("/uploads/multipart/init", post(multipart::init))
+        .route("/uploads/multipart", post(multipart::init))
+        .route(
+            "/uploads/multipart/{id}/parts/{part_number}/sign",
+            post(multipart::sign_part),
+        )
+        .route(
+            "/uploads/multipart/{id}/complete",
+            post(multipart::complete),
+        )
+        .route("/uploads/multipart/{id}", delete(multipart::abort))
         .route("/books", post(books::register))
         .route("/books/isdn", post(books::isdn_register))
         .route("/books/manual", post(books::manual_register))
@@ -98,6 +168,10 @@ pub fn routes() -> axum::Router<crate::AppState> {
             post(books::upload_epub).layer(DefaultBodyLimit::max(UPLOAD_ROUTE_LIMIT_BYTES)),
         )
         .route("/books/{id}/files/{file_id}", delete(books::delete_epub))
+        .route(
+            "/books/{id}/files/finalize",
+            post(multipart::finalize_book_file),
+        )
         .route("/authors", get(authors::list))
         .route("/authors", post(authors::create))
         .route("/authors/merge", post(authors::merge))
@@ -181,6 +255,26 @@ pub fn routes() -> axum::Router<crate::AppState> {
                 .layer(DefaultBodyLimit::max(UPLOAD_ROUTE_LIMIT_BYTES))
                 .delete(tracks::delete_track_audio),
         )
+        .route(
+            "/books/{id}/tracks/{track_id}/audio/multipart",
+            post(multipart::init_track_audio),
+        )
+        .route(
+            "/books/{id}/tracks/{track_id}/audio/multipart/{session_id}/parts/{part_number}/sign",
+            post(multipart::sign_part_track),
+        )
+        .route(
+            "/books/{id}/tracks/{track_id}/audio/multipart/{session_id}/complete",
+            post(multipart::complete_track),
+        )
+        .route(
+            "/books/{id}/tracks/{track_id}/audio/multipart/{session_id}",
+            delete(multipart::abort_track),
+        )
+        .route(
+            "/books/{id}/tracks/{track_id}/audio/finalize",
+            post(multipart::finalize_book_audio),
+        )
         .route("/cds", get(cds::list_cds).post(cds::cd_register))
         .route("/track-metadata/search", get(cds::search_track_metadata))
         .route(
@@ -206,6 +300,26 @@ pub fn routes() -> axum::Router<crate::AppState> {
             post(cds::upload_cd_track_audio)
                 .layer(DefaultBodyLimit::max(UPLOAD_ROUTE_LIMIT_BYTES))
                 .delete(cds::delete_cd_track_audio),
+        )
+        .route(
+            "/cds/{id}/tracks/{track_id}/audio/multipart",
+            post(multipart::init_track_audio),
+        )
+        .route(
+            "/cds/{id}/tracks/{track_id}/audio/multipart/{session_id}/parts/{part_number}/sign",
+            post(multipart::sign_part_track),
+        )
+        .route(
+            "/cds/{id}/tracks/{track_id}/audio/multipart/{session_id}/complete",
+            post(multipart::complete_track),
+        )
+        .route(
+            "/cds/{id}/tracks/{track_id}/audio/multipart/{session_id}",
+            delete(multipart::abort_track),
+        )
+        .route(
+            "/cds/{id}/tracks/{track_id}/audio/finalize",
+            post(multipart::finalize_cd_audio),
         )
         .route(
             "/cds/{id}/authors/from-names",

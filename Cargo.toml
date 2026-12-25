@@ -54,6 +54,7 @@ tracing = { version = "0", optional = true }
 tracing-subscriber = { version = "0", features = ["env-filter"], optional = true }
 ua_generator = { git = "https://github.com/spider-rs/ua_generator.git", version = "0", optional = true }
 urlencoding = { version = "2", optional = true }
+uuid = { version = "1", features = ["v4"], optional = true }
 wasm-bindgen = { version = "0", optional = true }
 
 [features]
@@ -86,6 +87,7 @@ native = [
     "dep:tracing-subscriber",
     "dep:ua_generator",
     "dep:urlencoding",
+    "dep:uuid",
 ]
 audio-preprocessor = ["dep:symphonia"]
 preprocessor-wasm = ["audio-preprocessor", "dep:wasm-bindgen"]
