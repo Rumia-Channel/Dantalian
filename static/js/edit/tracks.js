@@ -376,7 +376,12 @@ async function uploadTrackAudio(editType, parentId, trackId, input) {
             return;
         }
         // Worker は Wasabi 直送。Native 専用設定の既定値 (100 MB) で止めない。
-        if (!await isWorkerRuntime()) {
+        // presigned multipart 対応ランタイム (Worker / Server) では直送するため、
+        // Local Native 専用設定の既定値 (100 MB) では止めない。
+        const presignedMultipart = typeof usesPresignedMultipart === "function"
+            ? await usesPresignedMultipart()
+            : await isWorkerRuntime();
+        if (!presignedMultipart) {
             const maxAudioMb = await getConfiguredAudioMaxMb();
             const maxAudioBytes = maxAudioMb * 1024 * 1024;
             if (file.size > maxAudioBytes) {
