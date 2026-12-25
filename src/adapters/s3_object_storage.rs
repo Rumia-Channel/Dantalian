@@ -547,7 +547,19 @@ mod tests {
         assert!(url.contains("X-Amz-Signature="));
         assert!(url.contains("X-Amz-Expires=300"));
         let trait_url = storage.temporary_get_url(&key).await.unwrap();
-        assert_eq!(trait_url, url);
+        // Presigned URLs are time-dependent: the second call can land in a
+        // different clock second (or cross a signature date boundary), so do
+        // not compare the complete query strings byte-for-byte.
+        assert!(
+            trait_url.starts_with(
+                "https://s3.example.test/test-bucket/prefix/audio/encoded/opus/abc123.opus?"
+            ),
+            "unexpected trait presigned url prefix: {trait_url}"
+        );
+        assert_eq!(trait_url.matches("prefix/audio").count(), 1);
+        assert!(trait_url.contains("X-Amz-Algorithm=AWS4-HMAC-SHA256"));
+        assert!(trait_url.contains("X-Amz-Signature="));
+        assert!(trait_url.contains("X-Amz-Expires=300"));
     }
 
     #[tokio::test]
