@@ -1,0 +1,7 @@
+# Persistent data VOLUME for the Dantalian server (SQLite DB + media roots
+# under DATA_DIR=/data). Rootless: podman volume path is under
+# ~/.local/share/containers/storage/volumes/. SELinux relabel (:Z) is applied
+# at mount time in dantalian.container, not here.
+
+[Volume]
+VolumeName=dantalian-data

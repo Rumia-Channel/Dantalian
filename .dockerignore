@@ -1,9 +1,22 @@
+# Root build context (Dockerfile). static/ must NOT be excluded: build.rs
+# hashes static assets and the server embeds/serves them (see Dockerfile).
+# static/vendor/bibi/ (generated, gitignored) is included when present.
 target
+**/target
 node_modules
+**/node_modules
 .git
+.tmp
+.github
+deploy
 worker/.wrangler
 container/.wrangler
+**/.wrangler
+worker/build
+worker/public
+container/dist
 .env
 .env.*
+!.env.sample
 **/.dev.vars
 **/*.log

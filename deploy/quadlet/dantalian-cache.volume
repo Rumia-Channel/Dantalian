@@ -1,0 +1,5 @@
+# Cache VOLUME for the Dantalian server (DANTALIAN_CACHE_DIR=/cache).
+# Disposable: safe to delete/recreate; the server re-downloads/rebuilds.
+
+[Volume]
+VolumeName=dantalian-cache

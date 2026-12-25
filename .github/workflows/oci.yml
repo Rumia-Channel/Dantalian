@@ -1,0 +1,254 @@
+name: oci
+
+# Builds, smoke-tests and publishes the two OCI images:
+#   ghcr.io/rumia-channel/dantalian
+#   ghcr.io/rumia-channel/dantalian-audio-processor
+# This workflow complements (does not replace) build.yml, which remains the
+# Cloudflare Worker deployment pipeline. No production secrets are used here;
+# GHCR pushes use the automatic GITHUB_TOKEN (packages: write).
+
+on:
+  push:
+    branches: [develop, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REGISTRY: ghcr.io
+  RUST_VERSION: "1.96.0"
+
+jobs:
+  # --- Verified Bibi reader -------------------------------------------------
+  # Mirrors the `bibi` job in build.yml: the main server image embeds/serves
+  # static/, and static/vendor/bibi/ is generated (gitignored), so the image
+  # build needs this artifact downloaded into the context first.
+  bibi:
+    name: Build verified Bibi reader
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Read Bibi source pin
+        id: pin
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync, readFileSync } from 'node:fs';
+          const pin = JSON.parse(readFileSync('bibi.lock.json', 'utf8'));
+          const outputs = {
+            repository: pin.repository.replace(/^https:\/\/github.com\//, '').replace(/\.git$/, ''),
+            commit: pin.commit, node: pin.toolchain.node, bun: pin.toolchain.bun,
+            epoch: pin.sourceDateEpoch
+          };
+          for (const [key, value] of Object.entries(outputs)) {
+            appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
+          }
+          JS
+      - name: Check out pinned Bibi
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ steps.pin.outputs.repository }}
+          ref: ${{ steps.pin.outputs.commit }}
+          path: .tmp/bibi-source
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ steps.pin.outputs.node }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ steps.pin.outputs.bun }}
+      - name: Install Japanese browser fonts
+        run: node scripts/install_ci_fonts.mjs && fc-cache -f
+      - name: Build and verify pinned Bibi
+        working-directory: .tmp/bibi-source
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.pin.outputs.epoch }}
+        run: |
+          bun install --frozen-lockfile
+          bun test
+          bun run build
+          bun run verify:dist
+          bunx playwright install --with-deps chromium webkit
+          bun run test:browser
+      - name: Verify host import boundaries
+        run: node --test scripts/bibi/distribution.test.mjs
+      - name: Import verified reader
+        run: |
+          node scripts/import_bibi.mjs .tmp/bibi-source
+          node scripts/import_bibi.mjs --verify
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bibi-reader
+          path: static/vendor/bibi/
+          if-no-files-found: error
+
+  # --- Verify: format, clippy, native tests, frontend tests ----------------
+  verify:
+    name: Verify (fmt / clippy / native / frontend)
+    runs-on: ubuntu-latest
+    needs: bibi
+    steps:
+      - uses: actions/checkout@v5
+      - name: Download verified Bibi reader
+        uses: actions/download-artifact@v4
+        with:
+          name: bibi-reader
+          path: static/vendor/bibi
+      - name: Verify imported reader
+        run: node scripts/import_bibi.mjs --verify
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install Node dependencies
+        run: npm ci --ignore-scripts
+      - name: Frontend tests (test:spa)
+        run: npm run test:spa
+      - name: Check container controller types
+        run: npm run typecheck:container
+      - name: Worker unit regressions (pure-node subset of build.yml)
+        run: |
+          node --test tests/ndl_api_contract.mjs tests/audio_data_saver_unit.mjs \
+            tests/upload_target_unit.mjs tests/upload_integration_unit.mjs \
+            tests/track_duration_unit.mjs tests/track_position_unit.mjs tests/track_upload_unit.mjs \
+            tests/player_volume_unit.mjs tests/audio_source_selection_unit.mjs \
+            tests/data_freshness_unit.mjs
+        working-directory: worker
+      - name: Set up Rust
+        run: |
+          rustup toolchain install ${{ env.RUST_VERSION }} --profile minimal
+          rustup default ${{ env.RUST_VERSION }}
+          rustup component add rustfmt clippy llvm-tools
+          rustup target add wasm32-unknown-unknown
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      # Not run with -D warnings: build.yml has no clippy gate today, so this
+        # job must not turn pre-existing lint noise into a publish blocker.
+      - name: Clippy (native)
+        run: cargo clippy --locked --features native --all-targets
+      - name: Check portable audio codec (wasm32)
+        run: cargo check --locked --no-default-features --features audio-codec --target wasm32-unknown-unknown
+      - name: Test native target (incl. audio processor & migration)
+        run: cargo test --locked --features native --no-fail-fast
+
+  # --- Smoke: build amd64 images locally and exercise them ------------------
+  smoke:
+    name: Smoke test OCI images (amd64)
+    runs-on: ubuntu-latest
+    needs: [bibi, verify]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Download verified Bibi reader
+        uses: actions/download-artifact@v4
+        with:
+          name: bibi-reader
+          path: static/vendor/bibi
+      - uses: docker/setup-buildx-action@v3
+      - name: Build server image (amd64, load only)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: dantalian:smoke
+          build-args: |
+            IMAGE_VERSION=smoke
+            IMAGE_REVISION=${{ github.sha }}
+      - name: Build audio processor image (amd64, load only)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./container/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: dantalian-audio-processor:smoke
+          build-args: |
+            PROCESSOR_SOURCE=builder
+            IMAGE_VERSION=smoke
+            IMAGE_REVISION=${{ github.sha }}
+      - name: Smoke test images
+        env:
+          CONTAINER_ENGINE: docker
+          DANTALIAN_IMAGE: dantalian:smoke
+          PROCESSOR_IMAGE: dantalian-audio-processor:smoke
+        run: bash scripts/smoke_oci.sh
+
+  # --- Publish both images to GHCR (multi-arch) -----------------------------
+  publish:
+    name: Build and push ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    needs: [bibi, verify, smoke]
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ghcr.io/rumia-channel/dantalian
+            file: ./Dockerfile
+            cache_scope: dantalian
+            extra_args: ""
+          - image: ghcr.io/rumia-channel/dantalian-audio-processor
+            file: ./container/Dockerfile
+            cache_scope: dantalian-audio-processor
+            extra_args: |2-
+              PROCESSOR_SOURCE=builder
+    steps:
+      - uses: actions/checkout@v5
+      - name: Download verified Bibi reader
+        uses: actions/download-artifact@v4
+        with:
+          name: bibi-reader
+          path: static/vendor/bibi
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compute short SHA (8 hex)
+        id: short_sha
+        run: echo "value=${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
+      - name: Image metadata and tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ matrix.image }}
+          tags: |
+            type=raw,value=sha-${{ steps.short_sha.outputs.value }}
+            type=raw,value=develop,enable=${{ github.ref == 'refs/heads/develop' }}
+            type=raw,value=stable,enable=${{ github.ref == 'refs/heads/master' }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            IMAGE_VERSION=${{ steps.meta.outputs.version }}
+            IMAGE_REVISION=${{ github.sha }}
+            ${{ matrix.extra_args }}
+          cache-from: type=gha,scope=${{ matrix.cache_scope }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}
+          provenance: true
+          sbom: true

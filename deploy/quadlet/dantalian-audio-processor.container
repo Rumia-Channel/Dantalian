@@ -1,0 +1,40 @@
+# Dantalian audio processor -- rootless Podman via systemd Quadlet (user unit).
+#
+# Install alongside dantalian.container (same directory/commands):
+#   systemctl --user enable --now dantalian-audio-processor.service
+#   journalctl --user -u dantalian-audio-processor -f
+#
+# The processor serves NO port and publishes none. It shares dantalian.network
+# so it can reach the server at http://dantalian:3000 (DANTALIAN_INTERNAL_API_URL
+# in dantalian.env) and Wasabi/S3 directly. Working-area staging is ephemeral: /tmp is
+# a size-capped tmpfs, matching the processor's cleanup-after-job design.
+# There is no Cloudflare Queue/Container controller in this topology: the
+# server's SQLite queue is the authority and the processor polls/claims via
+# the internal API with DANTALIAN_PROCESSOR_TOKEN.
+#
+# State: stateless. Safe to restart/recreate at any time; in-flight jobs are
+# recovered via the server-side job lease/retry policy.
+
+[Unit]
+Description=Dantalian audio processor (rootless container)
+After=network-online.target dantalian.service
+Wants=network-online.target
+Requires=dantalian.service
+
+[Container]
+Image=ghcr.io/rumia-channel/dantalian-audio-processor:stable
+ContainerName=dantalian-audio-processor
+AutoUpdate=registry
+Network=dantalian.network
+EnvironmentFile=%h/.config/dantalian/dantalian.env
+Environment=DANTALIAN_PROCESSOR_CONCURRENCY=1 DANTALIAN_PROCESSOR_TMP_DIR=/tmp DANTALIAN_PROCESSOR_HEALTH_FILE=/tmp/dantalian-audio-processor.health
+Tmpfs=/tmp:rw,noexec,nosuid,size=1g
+LogDriver=journald
+PodmanArgs=--memory=512m --cpus=1
+
+[Service]
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
