@@ -19,7 +19,9 @@ permissions:
 
 concurrency:
   group: oci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Supersede stale runs on PRs and develop pushes so a new commit does not
+  # wait behind a long multi-arch build. Release tags/master keep running.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/develop' }}
 
 env:
   REGISTRY: ghcr.io
@@ -50,7 +52,14 @@ jobs:
             appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
           }
           JS
+      - name: Restore verified Bibi build cache
+        id: bibi-cache
+        uses: actions/cache@v4
+        with:
+          path: static/vendor/bibi
+          key: bibi-reader-v1-${{ runner.os }}-${{ hashFiles('bibi.lock.json', 'scripts/import_bibi.mjs', 'scripts/install_ci_fonts.mjs') }}
       - name: Check out pinned Bibi
+        if: steps.bibi-cache.outputs.cache-hit != 'true'
         uses: actions/checkout@v5
         with:
           repository: ${{ steps.pin.outputs.repository }}
@@ -60,12 +69,15 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ steps.pin.outputs.node }}
-      - uses: oven-sh/setup-bun@v2
+      - if: steps.bibi-cache.outputs.cache-hit != 'true'
+        uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ steps.pin.outputs.bun }}
       - name: Install Japanese browser fonts
+        if: steps.bibi-cache.outputs.cache-hit != 'true'
         run: node scripts/install_ci_fonts.mjs && fc-cache -f
       - name: Build and verify pinned Bibi
+        if: steps.bibi-cache.outputs.cache-hit != 'true'
         working-directory: .tmp/bibi-source
         env:
           SOURCE_DATE_EPOCH: ${{ steps.pin.outputs.epoch }}
@@ -79,6 +91,7 @@ jobs:
       - name: Verify host import boundaries
         run: node --test scripts/bibi/distribution.test.mjs
       - name: Import verified reader
+        if: steps.bibi-cache.outputs.cache-hit != 'true'
         run: |
           node scripts/import_bibi.mjs .tmp/bibi-source
           node scripts/import_bibi.mjs --verify
@@ -102,6 +115,8 @@ jobs:
           path: static/vendor/bibi
       - name: Verify imported reader
         run: node scripts/import_bibi.mjs --verify
+      - name: Validate generic Quadlet examples (static)
+        run: bash scripts/test_quadlet_examples.sh --static
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -129,6 +144,12 @@ jobs:
           rustup default ${{ env.RUST_VERSION }}
           rustup component add rustfmt clippy llvm-tools
           rustup target add wasm32-unknown-unknown
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: oci-verify
+          workspaces: ". -> target"
+          cache-on-failure: true
       - name: Fetch locked dependencies
         run: cargo fetch --locked
       - name: Check formatting
@@ -168,6 +189,8 @@ jobs:
           build-args: |
             IMAGE_VERSION=smoke
             IMAGE_REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=dantalian-amd64
+          cache-to: type=gha,mode=max,scope=dantalian-amd64
       - name: Build audio processor image (amd64, load only)
         uses: docker/build-push-action@v6
         with:
@@ -180,6 +203,8 @@ jobs:
             PROCESSOR_SOURCE=builder
             IMAGE_VERSION=smoke
             IMAGE_REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=dantalian-audio-processor-amd64
+          cache-to: type=gha,mode=max,scope=dantalian-audio-processor-amd64
       - name: Smoke test images
         env:
           CONTAINER_ENGINE: docker
@@ -187,29 +212,60 @@ jobs:
           PROCESSOR_IMAGE: dantalian-audio-processor:smoke
         run: bash scripts/smoke_oci.sh
 
-  # --- Publish both images to GHCR (multi-arch) -----------------------------
-  publish:
-    name: Build and push ${{ matrix.image }}
-    runs-on: ubuntu-latest
+  # --- Publish both images to GHCR (native per-arch builds + index) --------
+  # Each architecture is compiled on a native GitHub-hosted runner instead of
+  # under QEMU emulation. amd64 builds restore the smoke job's GHA layer cache;
+  # arm64 builds publish their own GHA cache for subsequent runs. Single-arch
+  # images are pushed by digest and merged into the multi-arch index below.
+  # This keeps Rust builds fast without sacrificing arm64 support.
+  publish-build:
+    name: Build ${{ matrix.image_key }} (${{ matrix.arch }}) by digest
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ matrix.runner }}
     needs: [bibi, verify, smoke]
     permissions:
       contents: read
       packages: write
-      id-token: write
-      attestations: write
     strategy:
       fail-fast: false
       matrix:
         include:
-          - image: ghcr.io/rumia-channel/dantalian
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+            image_key: dantalian
+            image_name: ghcr.io/rumia-channel/dantalian
             file: ./Dockerfile
-            cache_scope: dantalian
-            extra_args: ""
-          - image: ghcr.io/rumia-channel/dantalian-audio-processor
+            processor_source: ""
+            cache_from: type=gha,scope=dantalian-amd64
+            cache_to: ""
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+            image_key: audio-processor
+            image_name: ghcr.io/rumia-channel/dantalian-audio-processor
             file: ./container/Dockerfile
-            cache_scope: dantalian-audio-processor
-            extra_args: |2-
-              PROCESSOR_SOURCE=builder
+            processor_source: builder
+            cache_from: type=gha,scope=dantalian-audio-processor-amd64
+            cache_to: ""
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            image_key: dantalian
+            image_name: ghcr.io/rumia-channel/dantalian
+            file: ./Dockerfile
+            processor_source: ""
+            cache_from: type=gha,scope=dantalian-arm64
+            cache_to: type=gha,mode=max,scope=dantalian-arm64
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            image_key: audio-processor
+            image_name: ghcr.io/rumia-channel/dantalian-audio-processor
+            file: ./container/Dockerfile
+            processor_source: builder
+            cache_from: type=gha,scope=dantalian-audio-processor-arm64
+            cache_to: type=gha,mode=max,scope=dantalian-audio-processor-arm64
     steps:
       - uses: actions/checkout@v5
       - name: Download verified Bibi reader
@@ -217,10 +273,8 @@ jobs:
         with:
           name: bibi-reader
           path: static/vendor/bibi
-      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
@@ -229,31 +283,100 @@ jobs:
       - name: Compute short SHA (8 hex)
         id: short_sha
         run: echo "value=${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
+      - name: Image metadata (version label only; tags applied to the index)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ matrix.image_name }}
+          tags: |
+            type=raw,value=sha-${{ steps.short_sha.outputs.value }}
+      - name: Build and push single-architecture digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ matrix.image_name }},push-by-digest=true,name-canonical=true,push=true
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            IMAGE_VERSION=${{ steps.meta.outputs.version }}
+            IMAGE_REVISION=${{ github.sha }}
+            PROCESSOR_SOURCE=${{ matrix.processor_source }}
+          cache-from: ${{ matrix.cache_from }}
+          cache-to: ${{ matrix.cache_to }}
+          provenance: false
+          sbom: false
+      - name: Export image digest
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          echo "${{ matrix.image_name }}@${{ steps.build.outputs.digest }}" > "$RUNNER_TEMP/digests/${{ matrix.image_key }}-${{ matrix.arch }}"
+      - name: Upload image digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: dx-${{ matrix.image_key }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/${{ matrix.image_key }}-${{ matrix.arch }}
+          retention-days: 1
+          if-no-files-found: error
+
+  publish-manifest:
+    name: Publish ${{ matrix.image_key }} multi-arch manifest
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    needs: [publish-build]
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image_key: dantalian
+            image_name: ghcr.io/rumia-channel/dantalian
+          - image_key: audio-processor
+            image_name: ghcr.io/rumia-channel/dantalian-audio-processor
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download architecture digests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dx-${{ matrix.image_key }}-*
+          path: digests
+          merge-multiple: true
+      - name: Compute short SHA (8 hex)
+        id: short_sha
+        run: echo "value=${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
       - name: Image metadata and tags
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ matrix.image }}
+          images: ${{ matrix.image_name }}
           tags: |
             type=raw,value=sha-${{ steps.short_sha.outputs.value }}
             type=raw,value=develop,enable=${{ github.ref == 'refs/heads/develop' }}
             type=raw,value=stable,enable=${{ github.ref == 'refs/heads/master' }}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-      - name: Build and push
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ${{ matrix.file }}
-          platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            IMAGE_VERSION=${{ steps.meta.outputs.version }}
-            IMAGE_REVISION=${{ github.sha }}
-            ${{ matrix.extra_args }}
-          cache-from: type=gha,scope=${{ matrix.cache_scope }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}
-          provenance: true
-          sbom: true
+      - name: Create and push multi-arch manifest
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          mapfile -t refs < <(cat digests/*)
+          if [ "${#refs[@]}" -ne 2 ]; then
+            echo "expected exactly two architecture digests, got ${#refs[@]}" >&2
+            cat digests/* >&2
+            exit 1
+          fi
+          args=()
+          while IFS= read -r tag; do
+            [ -n "$tag" ] && args+=("-t" "$tag")
+          done <<< "$TAGS"
+          args+=("${refs[@]}")
+          printf 'Creating manifest with refs: %s\n' "${refs[*]}"
+          docker buildx imagetools create "${args[@]}"

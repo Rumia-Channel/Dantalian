@@ -138,7 +138,14 @@ jobs:
           fi
       - name: Fetch locked dependencies
         run: cargo fetch --locked
+      - name: Cache cargo-about binary
+        id: cache-cargo-about-native
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-about
+          key: cargo-about-0.8.4-${{ runner.os }}-${{ runner.arch }}
       - name: Install cargo-about
+        if: steps.cache-cargo-about-native.outputs.cache-hit != 'true'
         run: cargo install cargo-about --version 0.8.4 --locked
       - name: Check shared core
         run: cargo check --no-default-features
@@ -203,11 +210,32 @@ jobs:
         run: cargo fetch --locked
       - name: Check formatting
         run: cargo fmt --all -- --check
+      - name: Cache worker-build binary
+        id: cache-worker-build
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/worker-build
+          key: worker-build-0.8.4-${{ runner.os }}-${{ runner.arch }}
       - name: Install worker-build
+        if: steps.cache-worker-build.outputs.cache-hit != 'true'
         run: cargo install worker-build --version 0.8.4 --locked
+      - name: Cache wasm-bindgen binary
+        id: cache-wasm-bindgen
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-cli-0.2.127-${{ runner.os }}-${{ runner.arch }}
       - name: Install wasm-bindgen
+        if: steps.cache-wasm-bindgen.outputs.cache-hit != 'true'
         run: cargo install wasm-bindgen-cli --version 0.2.127 --locked
+      - name: Cache cargo-about binary (worker)
+        id: cache-cargo-about-worker
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-about
+          key: cargo-about-0.8.4-${{ runner.os }}-${{ runner.arch }}
       - name: Install cargo-about
+        if: steps.cache-cargo-about-worker.outputs.cache-hit != 'true'
         run: cargo install cargo-about --version 0.8.4 --locked
       - name: Build Worker assets
         run: node build_assets.mjs
