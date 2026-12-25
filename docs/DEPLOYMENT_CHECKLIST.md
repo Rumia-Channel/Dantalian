@@ -37,7 +37,7 @@
 
 ## 4. Wasabi バケット CORS 設定（ブラウザ直送用）
 
-Worker 本番環境では全書籍ファイル（EPUB / PDF / ZIP）および 8 MiB 以上の音声をブラウザから Wasabi へ presigned multipart で直接アップロードし、再生・閲覧時は署名付き URL へ `302` リダイレクトします。Wasabi バケットに以下の CORS ルールを設定してください（未設定の場合、ブラウザ側で `net::ERR_FAILED` や ETag 取得不可エラーになります）。
+Worker 本番環境では全書籍ファイル（EPUB / PDF / ZIP）および 8 MiB 以上の音声をブラウザから Wasabi へ presigned multipart で直接アップロードし、再生・閲覧時は署名付き URL へ `302` リダイレクトします。Wasabi バケットに以下の CORS ルールを設定してください（未設定の場合、ブラウザ側で `net::ERR_FAILED` や ETag 取得不可エラーになります）。具体的な CORS XML ポリシー例・署名ヘッダの扱い・セキュリティ境界（Cloudflare Access は Wasabi 直通 URL を保護しない）は [`docs/WASABI_AND_CORS.md`](WASABI_AND_CORS.md) §3–§4 が正本です。Server プロファイル（Native + Wasabi）でも同一の CORS が必要です。
 
 - [ ] **Allowed Origins**: `https://<SERVICE_DOMAIN>` のみ（ワイルドカード `*` 不可）
 - [ ] **Allowed Methods**: `PUT`, `GET`, `HEAD`
@@ -63,3 +63,17 @@ Worker 本番環境では全書籍ファイル（EPUB / PDF / ZIP）および 8 
 2. 移行ステート／レポートおよび機密情報をマスクしたログを保全する。
 3. ロールバック中に共有 Wasabi バケット上のオブジェクトを削除しない（テスト用プレフィックスのみ個別調査後に削除）。
 4. D1 とオブジェクトストレージの整合性を確認してから再実施する。
+
+---
+
+## 7. Native Server / OCI デプロイ（Server プロファイル）
+
+正本は [`docs/OCI_CONTAINERS.md`](OCI_CONTAINERS.md) と [`docs/NATIVE_SERVER.md`](NATIVE_SERVER.md) です。Worker 本番への影響がないよう、以下は Server プロファイル専用の追加チェックです。
+
+- [ ] `DANTALIAN_PROFILE=server` かつ `DANTALIAN_STORAGE_BACKEND=s3` で起動する（`local` 指定時は起動拒否が契約）。`DANTALIAN_API_TOKEN` と `DANTALIAN_PROCESSOR_TOKEN` は必須かつ別値である（`*_FILE` でも可）。
+- [ ] Wasabi の CORS がアプリ公開 Origin に対して設定済みである（§4 / [`docs/WASABI_AND_CORS.md`](WASABI_AND_CORS.md) §3）。バケットは非公開のままであること。
+- [ ] GHCR イメージは digest 固定で導入する（`ghcr.io/rumia-channel/dantalian` / `ghcr.io/rumia-channel/dantalian-audio-processor`）。可変タグ（`stable`）は自動更新と併用する場合のみとし、切り戻し先を記録する。
+- [ ] Quadlet デプロイの場合: linger が有効、`dantalian.network` 内で Processor が `http://dantalian:3000` へ到達できる、ポートは公開せず Cloudflare Tunnel + Access で保護する（`Host` が変わる場合は `DANTALIAN_PUBLIC_ORIGIN`）。
+- [ ] スモーク確認: `/healthz`・`/readyz`・`/version`、認証付き `/api/system/status`（§2 のステータス項目）、短い音声での変換ジョブ完了（`queued → running → completed`）。
+- [ ] 更新前の DB バックアップ（Online Backup の世代）を確認済みで、切り戻し時にスキーマ v20 の互換性（additive のみ、古いバイナリでは開けない）を把握している（[`docs/OPERATIONS_BACKUP_RESTORE.md`](OPERATIONS_BACKUP_RESTORE.md)）。
+- [ ] 本番投入前に、各専用ドキュメント末尾の実装状態表で「契約のみ（配線待ち）」「未検証（実機確認が必要）」の項目が解消されていること。特に HTTP ルート配線と実機 E2E は未検証扱いのまま投入しないこと。

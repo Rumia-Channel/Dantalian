@@ -86,3 +86,17 @@ The processor downloads and uploads Wasabi objects directly through its dedicate
 3. Verify direct Wasabi GET bytes and `Content-Type` for representative objects.
 4. Verify Worker audio processing remains an external job boundary.
 5. Keep the state and report files with the migration change record; redact secrets before sharing.
+
+---
+
+## Reverse migration: D1 to SQLite (Worker to Native Server)
+
+For the opposite direction (Cloudflare Worker with D1 + Wasabi back to the Native Server profile with SQLite + the same Wasabi objects), see [`docs/D1_TO_SQLITE_MIGRATION.md`](D1_TO_SQLITE_MIGRATION.md). Summary of the contract:
+
+1. Freeze Worker writes and drain running jobs / pending multipart sessions first; take backups (D1 Time Travel bookmark) before cutover.
+2. Export D1 with `wrangler d1 export` and load the dump with `dantalian_migrate --reverse --d1-export d1.sql --sqlite /data/db/dantalian.db` (dry-run by default; `--apply` to write). The target must be a fresh file only.
+3. The tool stages the conversion and atomically renames on success, records a sidecar fingerprint (re-running the same export is a no-op `already_applied`; an unrelated target is refused), and never writes to D1 or Wasabi — existing Wasabi objects are reused without re-upload.
+4. The 21 permanent tables are copied with IDs, foreign keys, BLOBs, settings, and object keys preserved. Derivable tables (`cover_objects`, `object_uploads`) are rebuilt on the target; running audio jobs are reset to `queued` (attempt 0, leases cleared) and pending/uploading multipart sessions are dropped with a warning.
+5. Validate with `PRAGMA integrity_check` / `foreign_key_check`, per-table counts, and content hashes before serving traffic. Rollback: stop the app, restore the previous SQLite backup or old target, delete the sidecar state, and redeploy the Worker if reverting (D1 and Wasabi are unchanged by this tool).
+
+> Status: reverse tool implemented with unit tests, but not yet verified against a real production export (see the status table in `docs/D1_TO_SQLITE_MIGRATION.md` §9). Rehearse on staging and complete the §6 checks there before any production cutover.
