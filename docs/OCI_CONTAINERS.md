@@ -52,6 +52,7 @@ Server プロファイル向けの 2 つの OCI イメージ（サーバー本�
 
 ### ビルドキャッシュと高速化
 
+- **クリティカルパスの並列化**: `verify` は Bibi 成果物を必要としないため `bibi` と並列に実行し、`smoke` も `bibi` だけに依存して `verify` と並行します。`publish-build` は全検証完了後に 2 アーキをネイティブ並列ビルドします。
 - **QEMU を廃止し、アーキテクチャ別ネイティブビルド**: 以前は 1 ジョブで `linux/amd64,linux/arm64` を QEMU エミュレーションでビルドしていたため arm64 の Rust コンパイルが極端に遅くなりました。現在は `publish-build` が 4 つのネイティブジョブ（2 イメージ × 2 アーキ）に分かれ、`publish-manifest` が digest を束ねます。
 - **Dockerfile の依存クレートキャッシュ層**: builder は先に `Cargo.toml` / `Cargo.lock` とプレースホルダのソースだけをコピーして外部クレートを release ビルドし、その後に実ソースをコピーしてローカルクレートだけを再ビルドします。ソース変更時に全依存を再コンパイルしません。
 - **BuildKit GHA レイヤーキャッシュ**: `smoke` は amd64 ビルドを scope `dantalian-amd64` / `dantalian-audio-processor-amd64` に保存し、`publish-build` の amd64 はそれを復元します。arm64 は `-arm64` scope に保存し、次回以降のビルドで再利用します。

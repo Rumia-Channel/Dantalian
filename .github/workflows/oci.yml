@@ -92,9 +92,9 @@ jobs:
         run: node --test scripts/bibi/distribution.test.mjs
       - name: Import verified reader
         if: steps.bibi-cache.outputs.cache-hit != 'true'
-        run: |
-          node scripts/import_bibi.mjs .tmp/bibi-source
-          node scripts/import_bibi.mjs --verify
+        run: node scripts/import_bibi.mjs .tmp/bibi-source
+      - name: Verify reader artifact
+        run: node scripts/import_bibi.mjs --verify
       - uses: actions/upload-artifact@v4
         with:
           name: bibi-reader
@@ -105,16 +105,11 @@ jobs:
   verify:
     name: Verify (fmt / clippy / native / frontend)
     runs-on: ubuntu-latest
-    needs: bibi
+    # Run in parallel with the Bibi build. Bibi artifact integrity is verified
+    # inside the bibi job and again by consumers; these Rust/JS unit tests do
+    # not read the generated reader files.
     steps:
       - uses: actions/checkout@v5
-      - name: Download verified Bibi reader
-        uses: actions/download-artifact@v4
-        with:
-          name: bibi-reader
-          path: static/vendor/bibi
-      - name: Verify imported reader
-        run: node scripts/import_bibi.mjs --verify
       - name: Validate generic Quadlet examples (static)
         run: bash scripts/test_quadlet_examples.sh --static
       - uses: actions/setup-node@v5
@@ -169,7 +164,9 @@ jobs:
   smoke:
     name: Smoke test OCI images (amd64)
     runs-on: ubuntu-latest
-    needs: [bibi, verify]
+    # Does not need verify; smoke and verify run in parallel after Bibi so the
+    # publish critical path is shorter.
+    needs: [bibi]
     steps:
       - uses: actions/checkout@v5
       - name: Download verified Bibi reader
