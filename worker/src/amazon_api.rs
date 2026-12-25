@@ -108,7 +108,8 @@ async fn fetch_detail_html(detail_url: &str) -> Result<AmazonDetailPage> {
         "Amazon age eligibility",
     )
     .await?;
-    let eligibility_html = read_text_limited(eligibility_response, "Amazon age eligibility").await?;
+    let eligibility_html =
+        read_text_limited(eligibility_response, "Amazon age eligibility").await?;
     if let Some(challenge) = detect_amazon_challenge(&eligibility_html) {
         return Ok(AmazonDetailPage::Challenge(challenge));
     }
