@@ -31,11 +31,11 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir -p src/bin \
     && : > src/lib.rs \
-    && : > src/main.rs \
-    && : > src/bin/memory_check.rs \
-    && : > src/bin/audio_processor.rs \
-    && : > src/bin/dantalian_migrate.rs \
-    && : > src/bin/preprocessor.rs \
+    && echo 'fn main() {}' > src/main.rs \
+    && echo 'fn main() {}' > src/bin/memory_check.rs \
+    && echo 'fn main() {}' > src/bin/audio_processor.rs \
+    && echo 'fn main() {}' > src/bin/dantalian_migrate.rs \
+    && echo 'fn main() {}' > src/bin/preprocessor.rs \
     && cargo build --release --locked --features native --bin dantalian
 COPY . .
 # Docker COPY preserves source mtimes, which may be older than the cached
