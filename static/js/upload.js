@@ -7,8 +7,6 @@ const PRESIGNED_MULTIPART_MIN_BYTES = 8 * 1024 * 1024;
 const WORKER_DIRECT_UPLOAD_MAX_BYTES = 95 * 1024 * 1024;
 const MULTIPART_PART_CONCURRENCY = 3;
 
-let workerRuntimePromise;
-
 function createUploadId() {
     if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
         return crypto.randomUUID();
@@ -16,9 +14,15 @@ function createUploadId() {
     return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-async function isWorkerRuntime() {
-    if (!workerRuntimePromise) {
-        workerRuntimePromise = fetch("/api/health", { cache: "no-store" })
+// /api/health は upload.js の中で一度だけ取得してキャッシュする。
+// Worker 応答は従来どおり runtime だけ、Native (Local/Server) は
+// runtime:"native" + profile/capabilities を返す。profile/capabilities を
+// 持たない旧 Native 応答 (runtime 省略 + ok + version) も Local として扱う。
+let uploadHealthPromise;
+
+async function getUploadHealth() {
+    if (!uploadHealthPromise) {
+        uploadHealthPromise = fetch("/api/health", { cache: "no-store" })
             .then((response) => {
                 if (!response.ok) {
                     throw new Error(`Upload runtime check failed (HTTP ${response.status})`);
@@ -26,19 +30,36 @@ async function isWorkerRuntime() {
                 return response.json();
             })
             .then((body) => {
-                if (body?.runtime === "cloudflare-worker") return true;
-                // Native の health は runtime を持たないが、正常応答を確認してから使う。
-                if (body?.runtime === undefined && body?.ok === true && typeof body.version === "string") {
-                    return false;
-                }
+                if (body?.runtime === "cloudflare-worker") return body;
+                const isNative = body?.ok === true
+                    && typeof body.version === "string"
+                    && (body.runtime === "native" || body.runtime === undefined);
+                if (isNative) return body;
                 throw new Error("Upload runtime check returned an unrecognized response");
             })
             .catch((error) => {
-                workerRuntimePromise = undefined;
+                uploadHealthPromise = undefined;
                 throw error;
             });
     }
-    return workerRuntimePromise;
+    return uploadHealthPromise;
+}
+
+async function isWorkerRuntime() {
+    return (await getUploadHealth())?.runtime === "cloudflare-worker";
+}
+
+async function isServerRuntime() {
+    return (await getUploadHealth())?.profile === "server";
+}
+
+// presigned multipart 直送を使うランタイムか。Worker と、Server プロファイル
+// (capabilities.presigned_multipart === true) が対象。それ以外 (Local Native) は
+// 従来のチャンクアップロードを使う。
+async function usesPresignedMultipart() {
+    const health = await getUploadHealth();
+    return health?.runtime === "cloudflare-worker"
+        || health?.capabilities?.presigned_multipart === true;
 }
 
 function directUploadLimitResponse(maxBytes) {
@@ -315,16 +336,16 @@ async function uploadFileWithChunksInner(url, fieldName, file, uploadKind, onPro
     const kind = uploadKind || (isAudioUploadTarget(url) ? "audio" : "epub");
     // 書籍ファイルは拡張子・サイズによらず直送する。音声の対象は 8MiB 以上。
     // uploadTargetIsEpubUpload は EPUB / ZIP / PDF 共通の書籍ファイル URL を判定する。
-    // Worker routes accept a single multipart request up to their direct-upload
-    // limit. The native chunk protocol is a different contract and must not be
-    // sent to the Worker endpoint as a fake file upload.
-    if (await isWorkerRuntime()) {
+    // presigned multipart 対応ランタイム (Worker / Server) は本体送信を受け取らない。
+    // 単発の直送は上限以下 (小さい音声・カバー) だけを許可し、Local Native の
+    // チャンクプロトコルと取り違えないようにする (間違った契約を送らない)。
+    if (await usesPresignedMultipart()) {
         const requiresPresigned = uploadTargetIsEpubUpload(url)
             || (kind === "audio" && file.size >= PRESIGNED_MULTIPART_MIN_BYTES);
         if (requiresPresigned) {
             return uploadWithPresignedMultipart(url, file, kind);
         }
-        // 小さい音声・カバーにのみ Worker 本体への送信を許可する。
+        // 小さい音声・カバーにのみ本体への送信を許可する。
         if (file.size > WORKER_DIRECT_UPLOAD_MAX_BYTES) {
             const response = directUploadLimitResponse(WORKER_DIRECT_UPLOAD_MAX_BYTES);
             await logUploadFailure(url, file, response.clone());
@@ -376,5 +397,8 @@ async function uploadFileWithChunksInner(url, fieldName, file, uploadKind, onPro
 // ブラウザでは読み込むだけ。テスト (worker/tests/upload_integration_unit.mjs)
 // からは require して、実際のリクエスト URL 列を検証できるようにする。
 if (typeof module !== "undefined" && module.exports) {
-    module.exports = { uploadFileWithChunks, audioMultipartSessionUrl, audioFinalizeUrl };
+    module.exports = {
+        uploadFileWithChunks, audioMultipartSessionUrl, audioFinalizeUrl,
+        getUploadHealth, isWorkerRuntime, isServerRuntime, usesPresignedMultipart,
+    };
 }

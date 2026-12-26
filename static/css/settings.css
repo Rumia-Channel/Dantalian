@@ -3,11 +3,11 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: flex-end;
-    gap: 0.5rem 1rem;
+    gap: 0.4rem 0.75rem;
     flex: 1 0 100%;
-    padding: 0.6rem 0;
-    margin-bottom: 1rem;
-    font-size: 0.8rem;
+    padding: 0.45rem 0;
+    margin-bottom: 0.75rem;
+    font-size: var(--font-size-sm);
     border-bottom: 0.0625rem solid var(--color-border);
 }
 
@@ -19,7 +19,7 @@
 
 .settings-label {
     color: var(--color-text-secondary);
-    font-size: 0.78rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
     letter-spacing: 0.08em;
 }
@@ -35,7 +35,7 @@
 
 .width-btn {
     padding: 0.25rem 0.65rem;
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
     letter-spacing: 0.04em;
     font-variant-numeric: tabular-nums;
@@ -59,7 +59,7 @@
 
 /* 補足説明の小さいテキスト（フォーム内の注記はこのクラスに統一） */
 .settings-note {
-    font-size: 0.78rem;
+    font-size: var(--font-size-sm);
     color: var(--color-text-dim);
     line-height: 1.6;
     margin: 0.25rem 0;
@@ -76,14 +76,14 @@
 
 .settings-msg-list {
     margin: 0.25rem 0 0 1rem;
-    font-size: 0.8rem;
+    font-size: var(--font-size-sm);
     color: var(--color-text-dim);
 }
 
 /* 操作結果メッセージ（保存・同期など） */
 .settings-msg {
     margin-top: 0.5rem;
-    font-size: 0.85rem;
+    font-size: var(--font-size-md);
     line-height: 1.5;
 }
 
@@ -147,18 +147,18 @@
     margin-bottom: 0;
 }
 
-/* ラベル+入力の行は入力を残り幅いっぱいに広げる */
-.settings-form-row > .form-input,
-.settings-form-row > input:not([type="checkbox"]):not([type="radio"]),
-.settings-form-row > select {
+/* ラベル+入力の行は入力を残り幅いっぱいに広げる。
+   幅指定 (style="width:…") があるものは flex を効かせずその幅に従わせる。
+   かつて上書き側の詳細度が負けて全入力が伸びていたため、
+   拡張側を :not([style]) 条件つきにして戦争を無くす。 */
+.settings-form-row > .form-input:not([style*="width"]),
+.settings-form-row > input:not([type="checkbox"]):not([type="radio"]):not([style*="width"]),
+.settings-form-row > select:not([style*="width"]) {
     flex: 1;
     min-width: 0;
 }
 
-.settings-form-row > input[type="time"],
-.settings-form-row > .form-input[style*="width"],
-.settings-form-row > input[style*="width"],
-.settings-form-row > select[style*="width"] {
+.settings-form-row > input[type="time"] {
     flex: 0 0 auto;
 }
 
@@ -169,8 +169,8 @@
     flex-shrink: 0;
 }
 .settings-form-section {
-    padding: 1rem 0;
-    margin-bottom: 1rem;
+    padding: 0.75rem 0;
+    margin-bottom: 0.75rem;
     border-bottom: 0.0625rem solid var(--color-border);
 }
 
@@ -180,7 +180,7 @@
 
 .settings-form-section h3 {
     font-family: var(--font-serif);
-    font-size: 1.1rem;
+    font-size: var(--font-size-lg);
     font-weight: 600;
     letter-spacing: 0.02em;
     margin: 0 0 1rem;
@@ -196,14 +196,14 @@
 }
 
 .settings-form-label {
-    font-size: 0.9rem;
+    font-size: var(--font-size-md);
     color: var(--color-text-primary);
     cursor: pointer;
     user-select: none;
 }
 
 .settings-form-label-inline {
-    font-size: 0.85rem;
+    font-size: var(--font-size-md);
     font-weight: 500;
     color: var(--color-text-secondary);
     min-width: 8rem;
@@ -217,8 +217,28 @@
     flex-wrap: wrap;
 }
 
-#dest-fields,
-#media-sync-dest-fields {
+/* 長文の説明は折りたたみ、必要なときだけ開く。
+   開閉マーカーはトークン色で控えめに。 */
+.settings-help {
+    margin: 0.4rem 0;
+}
+
+.settings-help > summary {
+    cursor: pointer;
+    font-size: var(--font-size-sm);
+    color: var(--color-primary-hover);
+    user-select: none;
+}
+
+.settings-help > summary:hover {
+    text-decoration: underline;
+}
+
+.settings-help[open] > summary {
+    margin-bottom: 0.3rem;
+}
+
+#dest-fields {
     padding: 0.5rem 0 0.5rem 0.75rem;
     border-left: 0.125rem solid var(--color-border-light);
     margin-left: 0.5rem;
@@ -235,5 +255,5 @@
 .settings-runtime-note {
     margin: -0.5rem 0 1rem;
     color: var(--color-text-dim);
-    font-size: 0.78rem;
+    font-size: var(--font-size-sm);
 }

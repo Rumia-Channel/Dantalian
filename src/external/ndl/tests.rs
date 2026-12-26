@@ -1,6 +1,9 @@
-use super::{authority, lookup_ndl, sru};
+use super::super::book_metadata::BookMetadata;
+use super::error::{NdlError, RateLimitSource};
+use super::{authority, lookup_ndl, lookup_variants, sru};
 use crate::ndl_authority::build_authority_query;
 use reqwest::{Client, Proxy};
+use std::cell::Cell;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::time::{Duration, Instant, sleep};
@@ -104,4 +107,99 @@ fn recognizes_ndl_missing_record_diagnostics_without_hiding_other_failures() {
     );
     let mixed = xml.replace("</diagnostics>", "<diagnostic><uri>info:srw/diagnostic/1/1</uri><message>Server failure</message></diagnostic></diagnostics>");
     assert!(sru::parse_candidates(&mixed).is_err());
+}
+
+#[tokio::test]
+async fn rate_limit_stops_before_the_alternate_isbn() {
+    let variants = vec!["9784000000000".to_string(), "4000000004".to_string()];
+    let calls = Cell::new(0);
+    let result: Result<Option<BookMetadata>, NdlError> = lookup_variants(&variants, |_isbn| {
+        calls.set(calls.get() + 1);
+        async {
+            Err(NdlError::RateLimited {
+                source: RateLimitSource::Upstream,
+                retry_after_seconds: Some(120),
+                cooldown_seconds: 120,
+            })
+        }
+    })
+    .await;
+    assert_eq!(
+        calls.get(),
+        1,
+        "alternate ISBN must not be requested after a 429"
+    );
+    let error = result.err().expect("429 must be reported");
+    assert!(error.is_rate_limited());
+    assert!(error.to_string().contains("HTTP 429"));
+    assert!(error.to_string().contains("Retry-After: 120 seconds"));
+}
+
+#[tokio::test]
+async fn rate_limit_cooldown_stops_before_sending_any_variant() {
+    let variants = vec!["9784000000000".to_string(), "4000000004".to_string()];
+    let calls = Cell::new(0);
+    let result: Result<Option<BookMetadata>, NdlError> = lookup_variants(&variants, |_isbn| {
+        calls.set(calls.get() + 1);
+        async {
+            Err(NdlError::RateLimited {
+                source: RateLimitSource::Cooldown,
+                retry_after_seconds: Some(9),
+                cooldown_seconds: 9,
+            })
+        }
+    })
+    .await;
+    assert_eq!(calls.get(), 1);
+    let error = result.err().expect("active cooldown must be reported");
+    assert!(error.is_rate_limited());
+    assert!(error.to_string().contains("cooldown"));
+}
+
+#[tokio::test]
+async fn non_rate_limit_failures_still_try_the_alternate_isbn() {
+    let variants = vec!["9784000000000".to_string(), "4000000004".to_string()];
+    let calls = Cell::new(0);
+    let result: Result<Option<BookMetadata>, NdlError> = lookup_variants(&variants, |isbn| {
+        calls.set(calls.get() + 1);
+        let second = isbn.ends_with('4');
+        async move {
+            if second {
+                Ok(Some(BookMetadata {
+                    title: "Recovered from alternate ISBN".to_string(),
+                    ..BookMetadata::default()
+                }))
+            } else {
+                Err(NdlError::UpstreamStatus {
+                    status: 502,
+                    retry_after_seconds: None,
+                })
+            }
+        }
+    })
+    .await;
+    assert_eq!(
+        calls.get(),
+        2,
+        "a non-429 failure may try the alternate ISBN"
+    );
+    assert_eq!(
+        result.unwrap().unwrap().title,
+        "Recovered from alternate ISBN"
+    );
+}
+
+#[tokio::test]
+async fn a_timeout_does_not_get_reported_as_an_upstream_502() {
+    let variants = vec!["9784000000000".to_string()];
+    let result: Result<Option<BookMetadata>, NdlError> =
+        lookup_variants(&variants, |_isbn| async {
+            Err(NdlError::Timeout {
+                timeout_seconds: 30,
+            })
+        })
+        .await;
+    let message = result.err().expect("timeout must be reported").to_string();
+    assert!(message.contains("timed out after 30 seconds"), "{message}");
+    assert!(!message.contains("502"), "{message}");
 }

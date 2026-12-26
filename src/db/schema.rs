@@ -3,7 +3,68 @@ use parking_lot::Mutex;
 use rusqlite::{Connection, params};
 use std::sync::Arc;
 
-const SCHEMA_VERSION: u32 = 19;
+pub const SCHEMA_VERSION: u32 = 20;
+
+/// Server-profile tables (audio jobs, presigned multipart uploads, processor
+/// heartbeats), mirroring the Worker D1 migrations 0012/0014/0015. Applied to
+/// fresh databases and to v19 upgrades so both paths converge.
+const MIGRATE_V19_TO_V20_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS audio_jobs (
+    id TEXT PRIMARY KEY,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'failed')),
+    input_object_key TEXT NOT NULL,
+    output_object_key TEXT NOT NULL,
+    codec TEXT NOT NULL CHECK (codec IN ('opus', 'aac')),
+    bitrate_kbps INTEGER NOT NULL CHECK (bitrate_kbps BETWEEN 8 AND 512),
+    error_summary TEXT,
+    owner TEXT NOT NULL DEFAULT 'api-token',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    idempotency_key TEXT,
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    lease_until TEXT,
+    started_at TEXT,
+    finished_at TEXT,
+    next_attempt_at TEXT,
+    processor_id TEXT,
+    lease_token TEXT,
+    provider_job_id TEXT,
+    output_size_bytes INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_audio_jobs_owner_status_updated
+    ON audio_jobs(owner, status, updated_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_audio_jobs_owner_idempotency
+    ON audio_jobs(owner, idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_audio_jobs_owner_active_output
+    ON audio_jobs(owner, output_object_key)
+    WHERE status IN ('queued', 'running', 'completed');
+CREATE INDEX IF NOT EXISTS idx_audio_jobs_claimable
+    ON audio_jobs(owner, status, next_attempt_at, lease_until, created_at);
+
+CREATE TABLE IF NOT EXISTS multipart_uploads (
+    id TEXT PRIMARY KEY,
+    provider_upload_id TEXT NOT NULL,
+    object_key TEXT NOT NULL UNIQUE,
+    object_kind TEXT NOT NULL CHECK (object_kind IN ('epub', 'audio')),
+    expected_size TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'uploading', 'complete', 'finalized', 'aborted', 'failed')),
+    owner TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_multipart_uploads_status_created
+    ON multipart_uploads(status, created_at);
+
+CREATE TABLE IF NOT EXISTS processor_heartbeats (
+    processor_id TEXT PRIMARY KEY,
+    last_seen_at TEXT NOT NULL,
+    last_claim_at TEXT,
+    last_error_at TEXT,
+    last_job_id TEXT,
+    version TEXT
+);
+"#;
 
 /// Idempotent indexes for the hot read paths (list/detail pages, lending
 /// counts, playlist playback). Executed on every open so existing databases
@@ -590,6 +651,7 @@ impl Db {
 
         if current_version == 0 {
             conn.execute_batch(SCHEMA_SQL)?;
+            conn.execute_batch(MIGRATE_V19_TO_V20_SQL)?;
             ensure_track_metadata_columns(&conn)?;
             conn.execute_batch(GRAND_SERIES_INTEGRITY_SQL)?;
             conn.execute_batch(&format!("PRAGMA user_version = {};", SCHEMA_VERSION))?;
@@ -665,6 +727,9 @@ impl Db {
                      CREATE UNIQUE INDEX idx_cds_dlsite_id ON cds(dlsite_id) WHERE dlsite_id IS NOT NULL;",
                 )?;
             }
+            if current_version < 20 {
+                conn.execute_batch(MIGRATE_V19_TO_V20_SQL)?;
+            }
             super::narou_retirement::migrate(&conn)?;
             ensure_track_metadata_columns(&conn)?;
             conn.execute_batch(&format!("PRAGMA user_version = {};", SCHEMA_VERSION))?;
@@ -693,15 +758,7 @@ mod tests {
 
     #[test]
     fn migrates_legacy_publish_date_formats() {
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system time")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "dantalian-date-migration-{}-{}.db",
-            std::process::id(),
-            suffix
-        ));
+        let path = temporary_path("date-migration");
         let path_str = path.to_string_lossy().to_string();
 
         let db = Db::new(&path_str).expect("create database");
@@ -774,7 +831,11 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!(
+        // Under target/ rather than the OS temp dir: cargo test runs in
+        // sandboxes that may deny temp-dir writes to the test binary.
+        let dir = std::path::PathBuf::from("target").join("test-dbs");
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(format!(
             "dantalian-{label}-{}-{suffix}.db",
             std::process::id()
         ))
@@ -867,6 +928,93 @@ mod tests {
             );
         }
         assert!(migrated.list_grand_series().unwrap()[0].items.is_empty());
+        drop(migrated);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn fresh_schema_is_v20_with_server_profile_tables() {
+        let path = temporary_path("v20-fresh");
+        let db = Db::new(path.to_str().unwrap()).unwrap();
+        {
+            let conn = db.0.lock();
+            assert_eq!(
+                conn.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
+                    .unwrap(),
+                20
+            );
+            for table in ["audio_jobs", "multipart_uploads", "processor_heartbeats"] {
+                let count: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                        params![table],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(count, 1, "missing table {table}");
+            }
+            for index in [
+                "idx_audio_jobs_owner_idempotency",
+                "idx_audio_jobs_owner_active_output",
+                "idx_audio_jobs_claimable",
+                "idx_multipart_uploads_status_created",
+            ] {
+                let count: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?1",
+                        params![index],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(count, 1, "missing index {index}");
+            }
+            // CHECK constraints reject invalid codec/status/object_kind.
+            assert!(conn.execute(
+                "INSERT INTO audio_jobs(id,status,input_object_key,output_object_key,codec,bitrate_kbps,owner,created_at,updated_at) VALUES('x','queued','a','b','mp3',192,'api-token','1','1')", []).is_err());
+            assert!(conn.execute(
+                "INSERT INTO multipart_uploads(id,provider_upload_id,object_key,object_kind,expected_size,content_type,status,owner,created_at) VALUES('x','p','k','cover','1','text/plain','pending','api-token','1')", []).is_err());
+        }
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn v19_database_migrates_to_v20_preserving_data() {
+        let path = temporary_path("v19-to-v20");
+        let db = Db::new(path.to_str().unwrap()).unwrap();
+        {
+            let conn = db.0.lock();
+            conn.execute("INSERT INTO books(title) VALUES ('Keep me')", [])
+                .unwrap();
+            conn.execute_batch(
+                "DROP TABLE audio_jobs; DROP TABLE multipart_uploads; DROP TABLE processor_heartbeats; PRAGMA user_version=19;",
+            ).unwrap();
+        }
+        drop(db);
+        let migrated = Db::new(path.to_str().unwrap()).unwrap();
+        {
+            let conn = migrated.0.lock();
+            assert_eq!(
+                conn.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
+                    .unwrap(),
+                20
+            );
+            assert_eq!(
+                conn.query_row("SELECT title FROM books", [], |row| row.get::<_, String>(0))
+                    .unwrap(),
+                "Keep me"
+            );
+            for table in ["audio_jobs", "multipart_uploads", "processor_heartbeats"] {
+                let count: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                        params![table],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(count, 1, "missing table {table} after upgrade");
+            }
+        }
         drop(migrated);
         std::fs::remove_file(path).unwrap();
     }

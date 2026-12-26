@@ -63,7 +63,7 @@ pub trait MultipartUploadStorage {
         key: &str,
         upload_id: &str,
         part_number: u32,
-    ) -> Result<String, AppError>;
+    ) -> impl Future<Output = Result<String, AppError>>;
     fn complete_multipart_upload(
         &self,
         key: &str,

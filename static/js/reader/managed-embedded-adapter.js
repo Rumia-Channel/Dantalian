@@ -215,8 +215,12 @@ export class ManagedEmbeddedBibiAdapter extends ReaderAdapter {
                 await Promise.race([
                     client.prepareClose(),
                     new Promise((resolve) => {
+                        // Do not unref: this timer is awaited as the deadline for
+                        // prepareClose. An unref'd timer lets the Node.js event
+                        // loop drain while the close() promise is still pending,
+                        // which cancels the test (and any waiting caller) before
+                        // the deadline can resolve.
                         timer = setTimeout(resolve, this.closeDeadlineMs);
-                        if (typeof timer.unref === "function") timer.unref();
                     }),
                 ]);
             } catch {

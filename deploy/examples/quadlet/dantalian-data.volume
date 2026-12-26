@@ -1,0 +1,12 @@
+# Persistent data volume for the Dantalian server.
+# Mounted at /data (DATA_DIR=/data): SQLite DB under db/, temporary uploads/
+# staging, optional local backups when configured. Server media itself remains
+# in Wasabi; local media caches are not the source of truth.
+#
+# Ownership: the image creates /data owned by uid/gid 10001 (dantalian), so
+# Podman initializes a fresh named volume with that ownership. Do not chmod 777
+# and do not recursively chown existing data blindly.
+# Back this volume up together with the SQLite Online Backup procedure.
+
+[Volume]
+VolumeName=dantalian-data

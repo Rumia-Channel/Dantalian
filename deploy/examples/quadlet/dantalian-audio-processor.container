@@ -1,0 +1,60 @@
+# Dantalian audio processor — generic rootless Podman / systemd Quadlet sample.
+#
+# This is a self-hosted reference configuration, not production infrastructure
+# management. See README.md for setup, secrets, resource sizing and update
+# options. The processor has NO HTTP server and publishes NO ports.
+#
+# It shares dantalian.network only so it can reach the server by the container
+# DNS name http://dantalian:3000 and reach Wasabi/S3 outbound. It uses its own
+# audio-processor.env (never the server's dantalian.env), so the server admin
+# token (DANTALIAN_API_TOKEN) is not passed to this container.
+#
+# Workspaces live on a disk-backed named volume at /work, not on a size-capped
+# tmpfs. The health file lives separately on the container-ephemeral /tmp:
+# it is reset/removed by the processor and does not survive container recreation
+# as persistent state. The processor's startup sweep removes only stale/orphaned
+# dantalian-audio-* workspaces inside its configured /work directory while
+# protecting live workspaces with an advisory lock file.
+
+[Unit]
+Description=Dantalian audio processor (rootless container sample)
+# Wants= (not Requires=) keeps the processor running if the server is restarted
+# or updated; it retries with exponential backoff and resumes claiming jobs.
+After=network-online.target dantalian.service
+Wants=network-online.target dantalian.service
+
+[Container]
+Image=ghcr.io/rumia-channel/dantalian-audio-processor:stable
+ContainerName=dantalian-audio-processor
+# Optional automatic updates. Disabled by default; see README.md.
+#AutoUpdate=registry
+Network=dantalian.network
+EnvironmentFile=%h/.config/dantalian/audio-processor.env
+Environment=DANTALIAN_PROCESSOR_CONCURRENCY=1 DANTALIAN_PROCESSOR_TMP_DIR=/work DANTALIAN_PROCESSOR_HEALTH_FILE=/tmp/dantalian-audio-processor.health
+# Dedicated processor token and processor-scoped Wasabi credentials only.
+# Do not mount the server's admin token here. uid/gid match the image user.
+Secret=dantalian-processor-token,type=mount,target=dantalian-processor-token,uid=10001,gid=10001,mode=0400
+Secret=dantalian-processor-wasabi-access-key-id,type=mount,target=dantalian-processor-wasabi-access-key-id,uid=10001,gid=10001,mode=0400
+Secret=dantalian-processor-wasabi-secret-access-key,type=mount,target=dantalian-processor-wasabi-secret-access-key,uid=10001,gid=10001,mode=0400
+# Disk-backed workspace volume. Size it for concurrency x MAX_TEMP_BYTES plus
+# MIN_FREE_BYTES (defaults: 1 x 4 GiB + 512 MiB = 4.5 GiB minimum; >=5 GiB
+# recommended). The image creates /work owned by uid/gid 10001 so a fresh
+# volume gets the right ownership without chmod 777 or recursive host chown.
+Volume=dantalian-audio-tmp.volume:/work:Z
+LogDriver=journald
+
+[Service]
+Restart=on-failure
+RestartSec=5
+# Default shutdown grace is 3 s and then the processor force-cleans tracked
+# workspaces; 60 s leaves ample margin for normal cleanup and unlink of a large
+# workspace. Raise only if DANTALIAN_PROCESSOR_SHUTDOWN_GRACE_MS is also raised.
+TimeoutStopSec=60
+# Optional systemd/cgroup resource limits for your host. Uncomment and tune
+# from measured usage; these are examples, not required sample defaults.
+#MemoryHigh=384M
+#MemoryMax=512M
+#CPUQuota=100%
+
+[Install]
+WantedBy=default.target

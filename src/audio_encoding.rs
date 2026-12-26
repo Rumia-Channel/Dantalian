@@ -240,13 +240,20 @@ pub fn ensure_encoded_variants(
     let source_extension = normalize_extension(source_extension)
         .ok_or_else(|| "Invalid audio source extension".to_string())?;
     let source_path = Path::new(audio_dir).join(file_hash);
-    let source = fs::read(&source_path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            "Original audio file not found".to_string()
-        } else {
-            format!("Original audio file could not be read: {}", error)
+    // Validate the source exists without loading it into memory; the
+    // encoders below stream from this path.
+    match fs::metadata(&source_path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => {
+            return Err("Original audio file could not be read: not a regular file".to_string());
         }
-    })?;
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err("Original audio file not found".to_string());
+        }
+        Err(error) => {
+            return Err(format!("Original audio file could not be read: {}", error));
+        }
+    }
 
     let _guard = encode_lock()
         .lock()
@@ -265,17 +272,34 @@ pub fn ensure_encoded_variants(
     }
 
     if !variants.opus {
-        match audio_codec::encode_opus(&source, &source_extension, file_hash)
-            .and_then(|encoded| write_encoded_file(&opus_path, &encoded))
-        {
+        match encode_variant_file(
+            || {
+                audio_codec::encode_opus_file_with_bitrate(
+                    &source_path,
+                    &temporary_path(&opus_path),
+                    &source_extension,
+                    file_hash,
+                    DEFAULT_BITRATE_KBPS,
+                )
+            },
+            &opus_path,
+        ) {
             Ok(()) => variants.opus = true,
             Err(error) => tracing::warn!(file_hash, "Opus generation failed: {}", error),
         }
     }
     if !variants.aac {
-        match audio_codec::encode_aac(&source, &source_extension)
-            .and_then(|encoded| write_encoded_file(&aac_path, &encoded))
-        {
+        match encode_variant_file(
+            || {
+                audio_codec::encode_aac_file_with_bitrate(
+                    &source_path,
+                    &temporary_path(&aac_path),
+                    &source_extension,
+                    DEFAULT_BITRATE_KBPS,
+                )
+            },
+            &aac_path,
+        ) {
             Ok(()) => variants.aac = true,
             Err(error) => tracing::warn!(file_hash, "AAC generation failed: {}", error),
         }
@@ -294,10 +318,21 @@ pub fn normalize_extension(value: &str) -> Option<String> {
     audio_codec::normalize_extension(value)
 }
 
-fn write_encoded_file(target_path: &Path, encoded: &[u8]) -> Result<(), String> {
+const DEFAULT_BITRATE_KBPS: u32 = 192;
+
+/// Stream-encode into a temporary sibling file, then atomically rename it
+/// over the target. The temporary is removed on any failure so a partial
+/// encode never becomes a published variant.
+fn encode_variant_file<F>(encode: F, target_path: &Path) -> Result<(), String>
+where
+    F: FnOnce() -> Result<(), String>,
+{
     let temporary_path = temporary_path(target_path);
-    fs::write(&temporary_path, encoded).map_err(|error| error.to_string())?;
-    publish_temporary_file(&temporary_path, target_path)
+    let result = encode().and_then(|()| publish_temporary_file(&temporary_path, target_path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary_path);
+    }
+    result
 }
 
 fn temporary_path(target_path: &Path) -> PathBuf {

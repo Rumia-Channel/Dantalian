@@ -72,9 +72,9 @@ mod tests {
             client: Client::new(),
             client_ipv4: Client::new(),
             images_dir: Arc::new(String::new()),
-            object_storage: Arc::new(
+            object_storage: Arc::new(crate::adapters::media_storage::MediaStorage::Local(
                 crate::adapters::native_object_storage::NativeObjectStorage::new(".", ""),
-            ),
+            )),
             audio_dir: Arc::new(String::new()),
             audio_encoding_notify: Arc::new(Notify::new()),
             epubs_dir: Arc::new(String::new()),
@@ -82,6 +82,8 @@ mod tests {
             discogs_token: String::new(),
             musicbrainz_contact: String::new(),
             auth: crate::auth::AuthConfig::default(),
+            profile: crate::server_config::RuntimeProfile::Local,
+            server_options: None,
         };
         Router::new().nest("/api", api::routes()).with_state(state)
     }

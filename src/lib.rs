@@ -2,8 +2,12 @@ pub mod amazon;
 pub mod dlsite;
 pub mod narou;
 pub mod ndl_authority;
+pub mod ndl_rate_limit;
 pub mod ndl_search;
 pub mod open_library;
+pub mod server_config;
+#[cfg(feature = "native")]
+pub mod server_tasks;
 
 #[cfg(feature = "native")]
 pub mod adapters;
@@ -31,6 +35,8 @@ mod external;
 pub mod http_security;
 #[cfg(feature = "native")]
 pub mod media_sync;
+#[cfg(feature = "native")]
+pub mod migration_reverse;
 pub mod ports;
 
 #[cfg(feature = "native")]
@@ -51,8 +57,21 @@ pub struct AppState {
     pub audio_encoding_notify: Arc<Notify>,
     pub epubs_dir: Arc<String>,
     pub uploads_dir: Arc<String>,
-    pub object_storage: Arc<adapters::native_object_storage::NativeObjectStorage>,
+    pub object_storage: Arc<adapters::media_storage::MediaStorage>,
     pub discogs_token: String,
     pub musicbrainz_contact: String,
     pub auth: auth::AuthConfig,
+    pub profile: server_config::RuntimeProfile,
+    pub server_options: Option<Arc<server_config::ServerOptions>>,
+}
+
+#[cfg(feature = "native")]
+impl AppState {
+    pub fn is_server(&self) -> bool {
+        self.profile.is_server()
+    }
+
+    pub fn server_options(&self) -> Option<&server_config::ServerOptions> {
+        self.server_options.as_deref()
+    }
 }

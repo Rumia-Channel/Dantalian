@@ -38,13 +38,19 @@
 
 ## 実行ランタイムの構成
 
-| 項目 | Native | Cloudflare Worker |
-| --- | --- | --- |
-| サーバー / エントリ | `src/main.rs`（Axum + Tokio） | `worker/src/lib.rs`（Rust → Wasm） |
-| データベース | SQLite（`{DATA_DIR}/Dantalian/db/dantalian.db`） | Cloudflare D1（`worker/migrations/`） |
-| メディア保存先 | ローカルディスク（`images/`, `audio/`, `epubs/`） | Wasabi（S3 互換ストレージ・ブラウザ直送対応） |
-| 音声変換処理 | アプリ内バックグラウンドワーカー | Queue + 外部コンテナ（`container/`, `audio_processor`） |
-| 主な用途 | ローカル PC・自宅サーバー・LAN 内利用 | Cloudflare 上のサーバーレス運用 |
+| 項目 | Native（Local プロファイル） | Native（Server プロファイル） | Cloudflare Worker |
+| --- | --- | --- | --- |
+| サーバー / エントリ | `src/main.rs`（Axum + Tokio） | 同じ Native バイナリ（`DANTALIAN_PROFILE=server`） | `worker/src/lib.rs`（Rust → Wasm） |
+| データベース | SQLite（`{DATA_DIR}/Dantalian/db/dantalian.db`） | SQLite（単一接続・永続ジョブキュー） | Cloudflare D1（`worker/migrations/`） |
+| メディア保存先 | ローカルディスク（`images/`, `audio/`, `epubs/`） | Wasabi（S3 互換・ブラウザ presigned 直送／直取得、`DANTALIAN_STORAGE_BACKEND=s3` 必須） | Wasabi（S3 互換ストレージ・ブラウザ直送対応） |
+| 音声変換処理 | アプリ内バックグラウンドワーカー | SQLite ジョブキュー + 外部 Audio Processor（ヘッドレス） | Queue + 外部コンテナ（`container/`, `audio_processor`） |
+| 主な用途 | ローカル PC・LAN 内利用（従来動作） | 自宅サーバー・VPS 等への常駐公開 | Cloudflare 上のサーバーレス運用 |
+
+> Server プロファイルの詳細は [`docs/NATIVE_SERVER.md`](docs/NATIVE_SERVER.md)、Wasabi と CORS は [`docs/WASABI_AND_CORS.md`](docs/WASABI_AND_CORS.md)、コンテナ運用は [`docs/OCI_CONTAINERS.md`](docs/OCI_CONTAINERS.md) を参照してください（実装状態・未検証項目は各ドキュメントの末尾に明示しています）。
+
+### Server プロファイルのコンテナ起動（汎用サンプル）
+
+GHCR イメージを使った rootless Podman（Quadlet）の汎用サンプルは [`deploy/examples/quadlet/README.md`](deploy/examples/quadlet/README.md) にあります。サーバーはループバックのみ公開し、Audio Processor はポートを公開せずディスク上の一時領域（`/work`）を使います。環境ファイルはサーバー用（`dantalian.env`）と Processor 用（`audio-processor.env`）に分離し、秘密情報は Podman secrets（`/run/secrets/`）＋`*_FILE` で渡します。本番インフラ（公開方法・制限・自動更新・バックアップ等）は運用者側の構成であり、サンプルは特定の環境を前提としません。手順と背景は [`docs/OCI_CONTAINERS.md`](docs/OCI_CONTAINERS.md) §4 を参照してください。
 
 ---
 
@@ -119,6 +125,10 @@ Native は `.env` ファイル（[`dotenvy`](.env.sample)）または環境変�
 
 > **セキュリティ注意**: Native サーバーは既定で `127.0.0.1` のみにバインドされます。LAN 等へ公開する場合は必ず `DANTALIAN_API_TOKEN` を設定したうえで `BIND_ADDR=0.0.0.0` 等を指定してください（トークン未設定のまま非ループバックを指定すると起動を拒否します）。
 
+### Server プロファイルの環境変数
+
+Server プロファイルでは `DANTALIAN_PROFILE=server` と `DANTALIAN_STORAGE_BACKEND=s3` が必須で、`DANTALIAN_API_TOKEN` と `DANTALIAN_PROCESSOR_TOKEN`（別値）および Wasabi 設定（`WASABI_ENDPOINT` / `WASABI_REGION` / `WASABI_BUCKET` / `WASABI_ACCESS_KEY_ID` / `WASABI_SECRET_ACCESS_KEY`。別名 `S3_*` 等と `*_FILE` に対応）が必要です。完全な例は [`.env.server.example`](.env.server.example)、Local 既存項目を含む例は [`.env.sample`](.env.sample) の Server 節を参照してください。詳細は [`docs/NATIVE_SERVER.md`](docs/NATIVE_SERVER.md) と [`docs/WASABI_AND_CORS.md`](docs/WASABI_AND_CORS.md)。
+
 ### 外部 API・ライセンス生成
 
 | 変数名 | 説明 | デフォルト |
@@ -162,9 +172,18 @@ cargo test --manifest-path worker/Cargo.toml
 | [`docs/EXTERNAL_APIS.md`](docs/EXTERNAL_APIS.md) | NDL サーチ・Web NDL Authorities・Open Library・Amazon・DLsite・narou.rs の連携仕様とレート制御 |
 | [`docs/TECHNICAL_REFERENCE.md`](docs/TECHNICAL_REFERENCE.md) | Native / Worker 比較、アップロード上限・presigned multipart、S3 同期、省データ再生、API 更新契約、回帰テスト |
 | [`docs/MIGRATION_RUNBOOK.md`](docs/MIGRATION_RUNBOOK.md) | `dantalian_migrate` を使った Native (SQLite) → Worker (D1 + Wasabi) 移行手順書 |
-| [`docs/DEPLOYMENT_CHECKLIST.md`](docs/DEPLOYMENT_CHECKLIST.md) | Cloudflare Workers / D1 / Wasabi / Audio Processor の本番デプロイチェックリスト |
+| [`docs/DEPLOYMENT_CHECKLIST.md`](docs/DEPLOYMENT_CHECKLIST.md) | Cloudflare Workers / D1 / Wasabi / Audio Processor の本番デプロイチェックリスト（GitHub Actions の自動デプロイは無効化中） |
+| [`docs/NATIVE_SERVER.md`](docs/NATIVE_SERVER.md) | Server プロファイル（Native + SQLite + Wasabi）: 起動条件、エンドポイント、認証／CSRF、presigned 配信、リソース設定 |
+| [`docs/WASABI_AND_CORS.md`](docs/WASABI_AND_CORS.md) | Wasabi 環境変数（別名・`*_FILE`）、オブジェクトキー、バケット CORS ルール例、セキュリティ境界 |
+| [`docs/AUDIO_PROCESSOR.md`](docs/AUDIO_PROCESSOR.md) | SQLite 永続ジョブキューと外部 Audio Processor: claim／リース、環境変数、死活監視、メモリ目標（未実測） |
+| [`docs/OCI_CONTAINERS.md`](docs/OCI_CONTAINERS.md) | GHCR イメージ（`ghcr.io/rumia-channel/dantalian` ほか）、タグ、Quadlet デプロイ、更新／切り戻し |
+| [`docs/CI_OPTIMIZATION.md`](docs/CI_OPTIMIZATION.md) | 変更範囲による CI 実行判定、ビルドコンテキスト最適化、OCI/Worker 依存グラフ、キャッシュ、実測、Cloudflare 実環境デプロイ無効化と独立 GitHub Release、Required Checks |
+| [`docs/D1_TO_SQLITE_MIGRATION.md`](docs/D1_TO_SQLITE_MIGRATION.md) | D1 → SQLite 逆移行（Worker から Native Server へ。ツール実装済み・実機未検証） |
+| [`docs/OPERATIONS_BACKUP_RESTORE.md`](docs/OPERATIONS_BACKUP_RESTORE.md) | DB バックアップ（Online Backup）と復旧手順、期限切れセッション／キャッシュの掃除、Wasabi 保護の境界 |
+| [`docs/RESOURCE_TESTING.md`](docs/RESOURCE_TESTING.md) | Audio Processor の長時間音声・メモリ制限下での再現可能な負荷テスト（ホスト／rootless Podman コンテナ）と測定手順 |
 | [`docs/DISTRIBUTION.md`](docs/DISTRIBUTION.md) | バイナリ・ソース配布時のライセンス遵守事項 |
 | [`docs/FDK_AAC_RUST_HANDOFF.md`](docs/FDK_AAC_RUST_HANDOFF.md) | 純 Rust AAC エンコーダ（`fdk-aac-rust`）の移行・修正記録 |
+| [`docs/OPUS_RS_UPSTREAM.md`](docs/OPUS_RS_UPSTREAM.md) | Opus エンコーダー（`opus-rs`）の上流移行、相互運用・性能検証、自動追従 Workflow |
 | [`AGENTS.md`](AGENTS.md) | リポジトリ開発規約（依存追加・ファイル分割・コミット・リリース手順） |
 
 ---

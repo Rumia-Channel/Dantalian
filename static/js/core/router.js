@@ -185,8 +185,11 @@ function normalizeEntries(entries) {
 function withTimeout(promise, timeoutMs, makeError) {
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return promise;
     return new Promise((resolve, reject) => {
+        // Do not unref this deadline timer: it is awaited while the wrapped
+        // promise is pending. Unref'ing it lets Node's event loop drain early
+        // (including in the Node 22 test runner) and cancels the caller before
+        // the timeout can reject. clearTimeout below always releases it.
         const timer = setTimeout(() => reject(makeError()), timeoutMs);
-        if (timer && typeof timer.unref === "function") timer.unref();
         promise.then(
             (value) => { clearTimeout(timer); resolve(value); },
             (error) => { clearTimeout(timer); reject(error); },
@@ -479,7 +482,11 @@ export class SpaRouter {
         if (!this.dirty) return undefined;
         if (typeof event.preventDefault === "function") event.preventDefault();
         // Firefox は preventDefault を確認表示の判断に使わず returnValue を見る。
-        event.returnValue = "";
+        // Node 22 の Event.returnValue は getter のみで、合成イベントでは代入が
+        // 例外になるため、代入できなくても preventDefault と戻り値で継続する。
+        try {
+            event.returnValue = "";
+        } catch {}
         return "";
     }
 

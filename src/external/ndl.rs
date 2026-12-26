@@ -1,10 +1,13 @@
 use super::book_metadata::BookMetadata;
 use crate::ndl_search::{MAXIMUM_RECORDS, RECORD_SCHEMA, SRU_ENDPOINT, isbn_query};
+pub(crate) use error::{NdlError, RateLimitSource};
 use reqwest::Client;
 use tracing::debug;
 
 pub(crate) mod access;
 pub(crate) mod authority;
+mod error;
+mod request;
 mod sru;
 
 #[cfg(test)]
@@ -13,28 +16,45 @@ mod tests;
 pub(crate) async fn lookup_ndl(
     client: &Client,
     isbn_variants: &[String],
-) -> Result<Option<BookMetadata>, String> {
+) -> Result<Option<BookMetadata>, NdlError> {
+    lookup_variants(isbn_variants, |isbn| {
+        let client = client;
+        async move { lookup_variant(client, &isbn).await }
+    })
+    .await
+}
+
+async fn lookup_variants<F, Fut>(
+    isbn_variants: &[String],
+    mut lookup: F,
+) -> Result<Option<BookMetadata>, NdlError>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Option<BookMetadata>, NdlError>>,
+{
     let mut failure = None;
     for isbn in isbn_variants {
-        match lookup_variant(client, isbn).await {
+        match lookup(isbn.clone()).await {
             Ok(Some(book)) => return Ok(Some(book)),
             Ok(None) => {}
+            // A 429 or an active shared cooldown means NDL is refusing work:
+            // stop before converting or retrying the alternate ISBN.
+            Err(error) if error.is_rate_limited() => return Err(error),
             Err(error) => failure = Some(error),
         }
     }
     failure.map_or(Ok(None), Err)
 }
 
-async fn lookup_variant(client: &Client, isbn: &str) -> Result<Option<BookMetadata>, String> {
+async fn lookup_variant(client: &Client, isbn: &str) -> Result<Option<BookMetadata>, NdlError> {
     let raw_query = isbn_query(isbn);
     let query = urlencoding::encode(&raw_query);
     let url = format!(
         "{SRU_ENDPOINT}?operation=searchRetrieve&version=1.2&recordSchema={RECORD_SCHEMA}&onlyBib=true&maximumRecords={MAXIMUM_RECORDS}&startRecord=1&recordPacking=xml&query={}",
         query
     );
-    let _guard = access::acquire().await?;
     debug!(%isbn, "NDL search: {}", url);
-    let body = client
+    let builder = client
         .get(&url)
         .header(
             "User-Agent",
@@ -44,19 +64,25 @@ async fn lookup_variant(client: &Client, isbn: &str) -> Result<Option<BookMetada
                 " (+https://github.com/Rumia-Channel/Dantalian)"
             ),
         )
-        .timeout(access::REQUEST_TIMEOUT)
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|e| format!("NDL request failed: {}", e))?
-        .bytes()
-        .await
-        .map_err(|e| format!("NDL read failed: {}", e))?;
-    let xml =
-        std::str::from_utf8(&body).map_err(|error| format!("NDL XML decode failed: {error}"))?;
-    Ok(sru::parse_candidates(xml)?
-        .into_iter()
-        .max_by_key(ndl_score))
+        .timeout(access::REQUEST_TIMEOUT);
+    let response = request::send(builder, "sru", isbn).await?;
+    let xml = match std::str::from_utf8(&response.bytes) {
+        Ok(xml) => xml,
+        Err(error) => {
+            let message = format!("NDL XML decode failed: {error}");
+            request::log_invalid_response("sru", isbn, &response, "invalid_utf8", &message);
+            return Err(NdlError::InvalidResponse(message));
+        }
+    };
+    let candidates = match sru::parse_candidates(xml) {
+        Ok(candidates) => candidates,
+        Err(message) => {
+            request::log_invalid_response("sru", isbn, &response, "response_parse_error", &message);
+            return Err(NdlError::InvalidResponse(message));
+        }
+    };
+    request::log_success("sru", isbn, &response);
+    Ok(candidates.into_iter().max_by_key(ndl_score))
 }
 
 fn ndl_score(info: &BookMetadata) -> i32 {

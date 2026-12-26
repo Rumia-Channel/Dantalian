@@ -156,7 +156,7 @@ class PlayerEngine {
     }
 
     // 再生制御の診断用スナップショット。実ブラウザの MediaSession.playbackState は
-    // 読み出すと内部状態に触れる実装があるため、取得失敗は null に倒す。
+    // 読み出すだけで内部状態の更新を起こすことがあるため、ここでは参照しない。
     _mediaSnapshot(audio = this.audio) {
         const target = audio || {};
         let buffered = [];
@@ -173,13 +173,6 @@ class PlayerEngine {
         } catch {
             buffered = [];
         }
-        let mediaSessionPlaybackState = null;
-        try {
-            if (typeof navigator !== "undefined" && navigator && navigator.mediaSession) {
-                const value = navigator.mediaSession.playbackState;
-                if (typeof value === "string") mediaSessionPlaybackState = value;
-            }
-        } catch {}
         let visibilityState = null;
         try {
             if (typeof document !== "undefined" && document) {
@@ -217,7 +210,6 @@ class PlayerEngine {
             volume,
             playbackRate,
             sourceKind,
-            mediaSessionPlaybackState,
             visibilityState,
         };
     }
@@ -1242,7 +1234,10 @@ class PlayerEngine {
                         && this._playbackContextRunning()
                     ) {
                         // 既に再生中の要素へ play() を再要求した場合は playing イベントが
-                        // 再発火しない。成功解決後も buffering のまま固着させない。
+                        // 再発火しないことがあり、非表示の同期遷移も同じ経路を通る。
+                        // 成功解決後も buffering のまま固着させず、playstate 購読者にも
+                        // 実際に再生が始まったことを同期する。
+                        this._emit("playstate", true);
                         this._setState("playing");
                     }
                 },
@@ -1491,22 +1486,25 @@ class PlayerEngine {
         if (step.order) this.playOrder = step.order;
         this.index = step.index;
         const entry = this.currentEntry();
+        if (!entry) return false;
         const beforeSwitch = this._mediaSnapshot(this.audio);
         this._diagMedia("transition_begin", reason, {
             fromIndex: previousIndex,
             toIndex: this.index,
             nextTrackId: entry?.track?.id ?? null,
         });
+        // 可視時の _loadCurrent(true) と同じく、最初の statechange より前に再生要求を立てる。
+        // 非表示の next() では旧来ここが transitioning 通知後だったため、購読者が古い
+        // playRequested=false を見て paused を計算し得た。
+        this._playRequested = true;
+        this._userPaused = false;
+        this._loading = false;
         this._setState("transitioning");
         this._cancelBufferWait();
         this._restorePlaybackWarmup(this._playRequestId, true);
         this._resetPlaybackRecovery({ resetBudget: true, clearExternal: true });
         const token = ++this._loadToken;
         const playRequestId = ++this._playRequestId;
-        if (!entry) return false;
-        this._loading = false;
-        this._playRequested = true;
-        this._userPaused = false;
 
         const manager = this.prefetchManager;
         let consumePrefetch = true;

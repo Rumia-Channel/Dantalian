@@ -1,7 +1,29 @@
+# Audio-processor build context helpers.
+# NOTE: Docker/BuildKit uses <context>/.dockerignore (root .dockerignore for
+# context=repo root); this file mirrors the processor-relevant exclusions for
+# tooling that builds with the Dockerfile directory as context. Unlike the
+# previous version, static/ is no longer excluded: build.rs reads static
+# assets during the builder-stage cargo build, so builder mode needs it.
+# Builder mode COPYs only explicit inputs (Cargo.toml/Cargo.lock/build.rs/
+# about.*/LICENSE/NOTICE/MODULE_LICENSE_FRAUNHOFER/bibi.lock.json, src/,
+# static/, scripts/bibi/), mirroring the root .dockerignore. Do NOT exclude
+# static/ (including static/vendor/bibi when present) or scripts/bibi/.
+# Prebuilt mode (context=container/dist) is unaffected by this file.
 **/target
 **/node_modules
 **/.wrangler
 .git
+.tmp
 .github
+deploy
+docs
+tests
+tools
+worker
+package*.json
+wrangler*
 worker/public
-static
+worker/build
+container/dist
+**/.dev.vars
+**/*.log

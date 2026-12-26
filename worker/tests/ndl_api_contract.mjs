@@ -55,11 +55,14 @@ test("an ISBN hit succeeds without querying its failing alternate, and a failed 
   }
 });
 
-test("a stalled NDL response body times out without keeping the shared coordinator locked", { timeout: 45000 }, async () => {
+test("a stalled NDL response body times out after 30 seconds without keeping the shared coordinator locked", { timeout: 120000 }, async () => {
   const fixture = await createNdlFixture();
   try {
     const stalled = await fixture.register(0, "9780000000019");
-    assert.equal(stalled.status, 502, JSON.stringify(stalled.body));
+    assert.equal(stalled.status, 504, JSON.stringify(stalled.body));
+    assert.match(stalled.body.error, /NDL request timed out after 30 seconds/);
+    assert.match(stalled.body.error, /Worker coordinator/);
+    assert.doesNotMatch(stalled.body.error, /upstream returned HTTP 502/);
     assert.equal(fixture.events.filter(event => event.kind === "open_library").length, 1, "A timed-out NDL lookup must also try the fallback");
     const next = await fixture.register(1, "9780000000033");
     assert.equal(next.status, 201, JSON.stringify(next.body));
@@ -100,7 +103,7 @@ test("when NDL and the Open Library fallback both fail, the registration error i
   try {
     const result = await fixture.register(0, "9780306406164");
     assert.equal(result.status, 502, JSON.stringify(result.body));
-    assert.match(result.body.error, /NDL request failed: HTTP 502/);
+    assert.match(result.body.error, /NDL upstream returned HTTP 502/);
     assert.match(result.body.error, /Open Library fallback failed/);
     assert.match(result.body.error, /rate limited|HTTP 429/);
     const ndl = fixture.events.filter(event => event.kind === "sru");
@@ -143,10 +146,72 @@ test("Open Library distinguishes an absent book from rate limiting and malformed
   const fixture = await createNdlFixture();
   try {
     assert.equal((await fixture.register(0, "9798999999999")).status, 404);
-    assert.equal((await fixture.register(1, "9790000000015")).status, 502);
+    assert.equal((await fixture.register(1, "9790000000015")).status, 503, "Open Library rate limiting maps to 503");
     assert.equal((await fixture.register(0, "9790000000022")).status, 502);
     assert.equal(fixture.events.filter(event => event.kind === "open_library").length, 3, "Fallback failures must not be retried");
     assert.equal(fixture.maximumActive, 1);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("NDL 429 stops alternate ISBNs, preserves Retry-After as the effective cooldown, and blocks other isolates while Open Library still works", { timeout: 90000 }, async () => {
+  const fixture = await createNdlFixture();
+  try {
+    const limited = await fixture.register(0, "9780000000040");
+    assert.equal(limited.status, 503, JSON.stringify(limited.body));
+    assert.match(limited.body.error, /NDL upstream returned HTTP 429/);
+    assert.equal(limited.retryAfter, "120", "The effective Retry-After (max of upstream value and backoff) is returned to the client");
+    assert.deepEqual(fixture.events.filter(event => event.kind === "sru").map(event => event.isbn), ["9780000000040"], "A 429 must not spend a second SRU request on the alternate ISBN");
+    assert.equal(fixture.events.filter(event => event.kind === "authority").length, 0);
+    assert.equal(fixture.events.filter(event => event.kind === "open_library").length, 1, "Open Library fallback is still tried after a 429");
+
+    const blocked = await fixture.register(1, "9780000000064");
+    assert.equal(blocked.status, 503, JSON.stringify(blocked.body));
+    assert.match(blocked.body.error, /cooldown/);
+    const blockedRetry = Number(blocked.retryAfter);
+    assert.ok(blockedRetry > 10 && blockedRetry <= 120, `Remaining cooldown should exceed the 10s backoff floor, got ${blocked.retryAfter}`);
+    assert.deepEqual(fixture.events.filter(event => event.kind === "sru").map(event => event.isbn), ["9780000000040"], "Shared cooldown must reject before any new upstream SRU request");
+
+    const fallback = await fixture.register(1, "0140328726");
+    assert.equal(fallback.status, 201, JSON.stringify(fallback.body));
+    assert.equal(fallback.body.source, "open_library", "The NDL cooldown blocks NDL only; Open Library still serves the lookup");
+    assert.equal(fixture.events.filter(event => event.kind === "sru").length, 1);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("NDL 429 without Retry-After uses the default 10 second backoff", { timeout: 45000 }, async () => {
+  const fixture = await createNdlFixture();
+  try {
+    const limited = await fixture.register(0, "9780000000057");
+    assert.equal(limited.status, 503, JSON.stringify(limited.body));
+    assert.match(limited.body.error, /NDL upstream returned HTTP 429/);
+    assert.equal(limited.retryAfter, "10");
+    assert.deepEqual(fixture.events.filter(event => event.kind === "sru").map(event => event.isbn), ["9780000000057"]);
+    assert.equal(fixture.events.filter(event => event.kind === "authority").length, 0);
+    assert.equal(fixture.events.filter(event => event.kind === "open_library").length, 1);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("an authority 429 starts the shared cooldown without failing book registration", { timeout: 60000 }, async () => {
+  const fixture = await createNdlFixture();
+  try {
+    const registered = await fixture.register(0, "9780000000071");
+    assert.equal(registered.status, 201, JSON.stringify(registered.body));
+    assert.equal(registered.body.book.title, "Authority rate limited");
+    assert.equal(registered.body.book.authors.find(author => author.name === "森 鴎外").ndl_id, null, "The failed authority batch leaves IDs unresolved but keeps the book");
+    assert.equal(fixture.events.filter(event => event.kind === "authority").length, 1);
+
+    const blocked = await fixture.register(1, "9780000000088");
+    assert.equal(blocked.status, 503, JSON.stringify(blocked.body));
+    assert.match(blocked.body.error, /cooldown/);
+    const blockedRetry = Number(blocked.retryAfter);
+    assert.ok(blockedRetry > 10 && blockedRetry <= 25, `Authority Retry-After 25 should win over the 10s backoff, got ${blocked.retryAfter}`);
+    assert.deepEqual(fixture.events.filter(event => event.kind === "sru").map(event => event.isbn), ["9780000000071"], "No new SRU request may be sent during the authority-triggered cooldown");
   } finally {
     await fixture.close();
   }

@@ -20,7 +20,7 @@
 }
 
 .register form:not(.edit-form) label {
-    font-size: 0.85rem;
+    font-size: var(--font-size-md);
     color: var(--color-text-secondary);
     white-space: nowrap;
 }
@@ -38,7 +38,7 @@
 #audiobook-status {
     margin-top: 0.5rem;
     min-height: 1.5rem;
-    font-size: 0.9rem;
+    font-size: var(--font-size-md);
 }
 
 #register-status.pending,
@@ -76,7 +76,7 @@
 .register-tab {
     font-family: inherit;
     padding: 0.55rem 1.2rem;
-    font-size: 0.85rem;
+    font-size: var(--font-size-md);
     font-weight: 600;
     letter-spacing: 0.06em;
     background: transparent;
@@ -116,21 +116,21 @@
 }
 
 .manual-cover-filename {
-    font-size: 0.8rem;
+    font-size: var(--font-size-sm);
     color: var(--color-text-secondary);
 }
 
 .manual-cover-preview {
     width: 4rem;
     height: auto;
-    border-radius: 0.25rem;
+    border-radius: var(--radius-sm);
 }
 
 /* --- Manual register status --- */
 #manual-register-status,
 #manual-cd-register-status {
     min-height: 1.5rem;
-    font-size: 0.9rem;
+    font-size: var(--font-size-md);
 }
 
 #manual-register-status.success,
@@ -146,7 +146,7 @@
 /* --- Bulk registration --- */
 .bulk-hint {
     color: var(--color-text-secondary);
-    font-size: 0.85rem;
+    font-size: var(--font-size-md);
     margin-bottom: 0.75rem;
 }
 
@@ -168,7 +168,7 @@
 }
 
 .bulk-progress {
-    font-size: 0.85rem;
+    font-size: var(--font-size-md);
     color: var(--color-text-secondary);
 }
 
@@ -182,7 +182,7 @@
 .bulk-empty {
     text-align: center;
     color: var(--color-muted);
-    font-size: 0.85rem;
+    font-size: var(--font-size-md);
     padding: 1.5rem 0;
 }
 
@@ -191,9 +191,9 @@
     align-items: center;
     gap: 0.5rem;
     padding: 0.4rem 0.6rem;
-    border-radius: 0.25rem;
+    border-radius: var(--radius-sm);
     background: var(--color-bg-surface);
-    font-size: 0.85rem;
+    font-size: var(--font-size-md);
 }
 
 .bulk-item--processing {
@@ -227,7 +227,7 @@
 
 .bulk-item--error .bulk-item-title {
     color: var(--color-danger);
-    font-size: 0.8rem;
+    font-size: var(--font-size-sm);
 }
 
 .bulk-item-remove {
@@ -239,7 +239,7 @@
     display: flex;
     align-items: center;
     gap: 0.6rem;
-    font-size: 0.9rem;
+    font-size: var(--font-size-md);
     color: var(--color-text-secondary);
 }
 
@@ -250,7 +250,7 @@
     border-radius: var(--radius-sm);
     padding: 0.55rem 0.75rem;
     color: var(--color-text-primary);
-    font-size: 1rem;
+    font-size: var(--font-size-base);
     transition: border-color 0.15s, box-shadow 0.15s;
 }
 
@@ -262,7 +262,7 @@
 
 /* --- 手動登録: セクション見出しの補足 --- */
 .edit-section-hint {
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     font-weight: 400;
     color: var(--color-text-dim);
 }
@@ -273,7 +273,7 @@
     align-items: baseline;
     gap: 0.5rem;
     font-weight: 600;
-    font-size: 0.95rem;
+    font-size: var(--font-size-base);
     color: var(--color-text-tertiary);
     margin-top: 1.1rem;
     margin-bottom: 0.5rem;
@@ -284,7 +284,7 @@
 .manual-cd-tracks-empty {
     text-align: center;
     color: var(--color-text-dim);
-    font-size: 0.9rem;
+    font-size: var(--font-size-md);
     padding: 1.5rem 0.75rem;
     background: var(--color-bg-surface);
     border: 0.0625rem dashed var(--color-border-light);
@@ -332,7 +332,7 @@
     border-radius: var(--radius-sm);
     background: var(--color-bg-surface);
     color: var(--color-text-primary);
-    font-size: 0.95rem;
+    font-size: var(--font-size-base);
     font-family: inherit;
     transition: border-color 0.15s, box-shadow 0.15s;
 }
@@ -362,7 +362,7 @@
     flex-shrink: 0;
     min-width: 2rem;
     min-height: 2rem;
-    font-size: 0.8rem;
+    font-size: var(--font-size-sm);
 }
 
 .manual-cd-track-sub {
@@ -378,7 +378,7 @@
     display: inline-flex;
     align-items: center;
     gap: 0.4rem;
-    font-size: 0.8rem;
+    font-size: var(--font-size-sm);
     font-weight: 500;
     color: var(--color-text-secondary);
     letter-spacing: 0.02em;
@@ -388,14 +388,14 @@
 .manual-cd-track-num {
     width: 4rem;
     padding: 0.35rem 0.4rem;
-    font-size: 0.85rem;
+    font-size: var(--font-size-md);
     text-align: center;
     font-variant-numeric: tabular-nums;
 }
 
 .manual-cd-track-meta {
     margin-left: auto;
-    font-size: 0.85rem;
+    font-size: var(--font-size-md);
 }
 
 /* 開いたときはサブ行全体を占めて折り返し、メタデータグリッドを全幅にする */
@@ -430,7 +430,7 @@
     flex-direction: column;
     gap: 0.25rem;
     color: var(--color-text-secondary);
-    font-size: 0.8rem;
+    font-size: var(--font-size-sm);
 }
 
 .manual-cd-track-meta-grid input {
@@ -439,7 +439,7 @@
     border-radius: var(--radius-sm);
     background: var(--color-bg-surface);
     color: var(--color-text-primary);
-    font-size: 0.95rem;
+    font-size: var(--font-size-base);
     font-family: inherit;
     transition: border-color 0.15s, box-shadow 0.15s;
 }
@@ -454,12 +454,12 @@
 .cd-candidate-modal {
     position: fixed;
     inset: 0;
-    z-index: 1400;
+    z-index: var(--z-modal-top);
     display: flex;
     align-items: center;
     justify-content: center;
     padding: 1rem;
-    background: var(--color-scrim-deep);
+    background: var(--color-overlay);
 }
 
 .cd-candidate-modal[hidden] {
@@ -472,7 +472,7 @@
     overflow: hidden;
     border: 1px solid var(--color-border);
     border-top: 0.1875rem solid var(--color-primary);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-xl);
     background: var(--color-bg-surface);
     box-shadow: var(--shadow-modal);
 }
@@ -488,7 +488,7 @@
 
 .cd-candidate-kicker {
     color: var(--color-primary);
-    font-size: 0.68rem;
+    font-size: var(--font-size-xs);
     font-weight: 700;
     letter-spacing: 0.18em;
     text-transform: uppercase;
@@ -498,7 +498,7 @@
     margin: 0.35rem 0 0;
     color: var(--color-text-primary);
     font-family: var(--font-serif);
-    font-size: 1.2rem;
+    font-size: var(--font-size-lg);
 }
 
 .cd-candidate-close {
@@ -509,7 +509,7 @@
     background: transparent;
     color: var(--color-text-secondary);
     cursor: pointer;
-    font-size: 1.5rem;
+    font-size: var(--font-size-2xl);
     line-height: 1;
 }
 
@@ -527,7 +527,7 @@
 .cd-candidate-intro {
     margin: 0 0 0.9rem;
     color: var(--color-text-secondary);
-    font-size: 0.85rem;
+    font-size: var(--font-size-md);
     line-height: 1.6;
 }
 
@@ -565,12 +565,12 @@
 }
 
 .cd-candidate-item strong {
-    font-size: 0.95rem;
+    font-size: var(--font-size-base);
 }
 
 .cd-candidate-item span {
     color: var(--color-text-secondary);
-    font-size: 0.78rem;
+    font-size: var(--font-size-sm);
     line-height: 1.5;
 }
 
@@ -578,7 +578,7 @@
     min-height: 1.3rem;
     margin: 0.8rem 0 0;
     color: var(--color-text-secondary);
-    font-size: 0.82rem;
+    font-size: var(--font-size-sm);
 }
 
 .cd-candidate-status.error {

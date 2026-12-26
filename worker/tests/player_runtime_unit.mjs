@@ -471,6 +471,79 @@ test("hidden manual next/prev/playQueueIndex switch the existing media element s
   assert.equal(page.elements.length, 1, "manual navigation also preserves the single media element");
 });
 
+test("hidden manual next raises the playback request before transitioning and never reports paused", async () => {
+  const page = createRuntimePage({
+    mediaSession: true,
+    audioSourceCandidates: (track) => [`/sync/${track.file_hash}`],
+  });
+  const controller = page.createMediaSessionController();
+  const { engine } = page;
+  engine.loadQueue(makeTracks(3));
+  engine.play();
+  await flush();
+  engine.pause();
+  await flush();
+  assert.equal(page.mediaSessionStub.playbackState, "paused");
+  page.setHidden(true);
+
+  const stateEvents = [];
+  const playStates = [];
+  engine.on("statechange", (event) => stateEvents.push({ ...event }));
+  engine.on("playstate", (playing) => playStates.push(playing));
+  page.ops.length = 0;
+
+  assert.equal(engine.next(), true);
+  assert.equal(stateEvents[0].state, "transitioning");
+  assert.equal(stateEvents[0].previousState, "paused");
+  assert.equal(stateEvents[0].playRequested, true, "listeners see the new request, not the stale paused state");
+  assert.equal(stateEvents[0].track.id, 2);
+  assert.equal(engine.playRequested, true);
+  assert.equal(engine.userPaused, false);
+  assert.equal(page.mediaSessionStub.playbackState, "playing", "Media Session switches directly from paused to playing");
+  assert.equal(page.ops.includes("pause"), false, "the synchronous handoff still does not pause the element");
+
+  await flush();
+  assert.equal(engine.state, "playing");
+  assert.equal(page.mediaSessionStub.playbackState, "playing");
+  assert.deepEqual(playStates, [true]);
+  controller.dispose();
+});
+
+test("hidden next publishes playstate(true) when play() resolves without re-firing a play event", async () => {
+  const page = createRuntimePage({
+    mediaSession: true,
+    audioSourceCandidates: (track) => [`/sync/${track.file_hash}`],
+  });
+  const controller = page.createMediaSessionController();
+  const { engine } = page;
+  engine.loadQueue(makeTracks(3));
+  engine.play();
+  await flush();
+  engine.pause();
+  await flush();
+  page.setHidden(true);
+
+  const audio = engine.audio;
+  let playCalls = 0;
+  audio.play = function playWithoutMediaEvents() {
+    playCalls += 1;
+    this.paused = false;
+    this.ended = false;
+    return Promise.resolve();
+  };
+  const playStates = [];
+  engine.on("playstate", (playing) => playStates.push(playing));
+
+  assert.equal(engine.next(), true);
+  assert.equal(playCalls, 1, "the synchronous handoff requests play without waiting for a microtask");
+  await flush();
+  assert.equal(engine.state, "playing", "a resolved play() leaves buffering even without media events");
+  assert.equal(engine.isPlaying, true);
+  assert.deepEqual(playStates, [true], "subscribers are notified of the resolved playback start");
+  assert.equal(page.mediaSessionStub.playbackState, "playing");
+  controller.dispose();
+});
+
 test("five tracks advance autonomously in order and the final track ends the queue", async () => {
   const page = createRuntimePage();
   const { engine } = page;
@@ -1322,7 +1395,7 @@ test("hidden shuffle plus queue repeat reloads the single audio element for more
   assert.equal(engine.state, "playing");
 });
 
-test("source reload diagnostics record media snapshot, source kind, visibility and Media Session state", async () => {
+test("source reload diagnostics record media snapshot, source kind and visibility without reading playbackState", async () => {
   const page = createRuntimePage({ mediaSession: true });
   const controller = page.createMediaSessionController();
   const { engine } = page;
@@ -1340,10 +1413,10 @@ test("source reload diagnostics record media snapshot, source kind, visibility a
   assert.equal(switchDiag.fields.reason, "ended");
   assert.equal(switchDiag.fields.detail.before.ended, true);
   assert.equal(switchDiag.fields.detail.before.paused, true);
-  assert.equal(switchDiag.fields.detail.before.mediaSessionPlaybackState, "playing");
   assert.equal(switchDiag.fields.detail.after.visibilityState, "hidden");
-  assert.equal(switchDiag.fields.detail.after.mediaSessionPlaybackState, "playing");
   assert.equal(switchDiag.fields.detail.after.sourceKind, "network");
+  assert.equal("mediaSessionPlaybackState" in switchDiag.fields.detail.before, false);
+  assert.equal("mediaSessionPlaybackState" in switchDiag.fields.detail.after, false);
   assert.ok(Array.isArray(switchDiag.fields.detail.after.buffered));
   assert.equal(typeof switchDiag.fields.detail.after.readyState, "number");
   assert.equal(typeof switchDiag.fields.detail.after.networkState, "number");
@@ -1361,6 +1434,42 @@ test("source reload diagnostics record media snapshot, source kind, visibility a
   assert.equal(requestDiag.fields.detail.media.visibilityState, "hidden");
   assert.equal(requestDiag.fields.detail.reason, "ended");
   controller.dispose();
+});
+
+test("diagnostics never read MediaSession.playbackState while playback and track handoffs run", async () => {
+  const page = createRuntimePage({ mediaSession: true });
+  let reads = 0;
+  let playbackState = "none";
+  const writes = [];
+  Object.defineProperty(page.mediaSessionStub, "playbackState", {
+    configurable: true,
+    get() { reads += 1; return playbackState; },
+    set(value) { playbackState = value; writes.push(value); },
+  });
+  const controller = page.createMediaSessionController();
+  const { engine } = page;
+  engine.loadQueue(makeTracks(3));
+  engine.play();
+  await flush();
+  page.setHidden(true);
+  engine.audio.currentTime = 4;
+  engine.audio.dispatchEvent(new Event("timeupdate"));
+  await flush();
+  engine.audio.end();
+  await flush();
+  engine.pause();
+  await flush();
+  controller.sync();
+
+  assert.equal(reads, 0, "no engine, diagnostic, or controller path reads playbackState");
+  assert.equal(playbackState, "paused");
+  assert.ok(writes.includes("playing"), "the controller still writes playbackState");
+  assert.ok(page.diagnostics.some((entry) => entry.event === "audio_source_reload"));
+  assert.doesNotMatch(JSON.stringify(page.diagnostics), /mediaSessionPlaybackState/);
+
+  controller.dispose();
+  assert.equal(reads, 0, "dispose also leaves playbackState unread");
+  assert.equal(playbackState, "none");
 });
 
 test("a pause arriving while a hidden buffering recovery is pending keeps that recovery alive", async () => {

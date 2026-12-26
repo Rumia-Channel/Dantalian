@@ -513,10 +513,16 @@ async fn register_body(
             }
         }
     } else if !manual {
-        let lookup = if isdn {
+        let lookup: std::result::Result<
+            Option<(external_api::NdlBook, &'static str)>,
+            external_api::lookup_error::LookupError,
+        > = if isdn {
             external_api::lookup_isdn(identifier.as_deref().unwrap_or_default())
                 .await
                 .map(|book| book.map(|book| (book, "isdn")))
+                .map_err(|error| external_api::lookup_error::LookupError::Generic {
+                    message: error.to_string(),
+                })
         } else {
             external_api::lookup_isbn(&ctx.env, identifier.as_deref().unwrap_or_default()).await
         };
@@ -571,10 +577,18 @@ async fn register_body(
                 return error_response(AppError::NotFound);
             }
             Err(error) => {
-                return Response::from_json(&serde_json::json!({
+                let status = error.http_status();
+                let retry_after_seconds = error.retry_after_seconds();
+                let mut response = Response::from_json(&serde_json::json!({
                     "error": error.to_string()
-                }))
-                .map(|response| response.with_status(502));
+                }))?
+                .with_status(status);
+                if let Some(retry_after_seconds) = retry_after_seconds {
+                    response
+                        .headers_mut()
+                        .set("Retry-After", &retry_after_seconds.to_string())?;
+                }
+                return Ok(response);
             }
         }
     }

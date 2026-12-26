@@ -18,10 +18,11 @@ ISBN 登録時に書誌情報を取得する第一候補です。
 
 ### 検索・候補選択の挙動
 
-1. **ISBN-10 / ISBN-13 の直列検索**: 入力された形式を先に検索し、書誌が見つかれば即座に採用します。未検出・通信失敗・パース失敗の場合のみ相互変換した別形式を検索します（ISBN の OR クエリは実サービスで `illegal query syntax` になるため使用しません）。
+1. **ISBN-10 / ISBN-13 の直列検索**: 入力された形式を先に検索し、書誌が見つかれば即座に採用します。未検出・HTTP 429 以外の失敗・パース失敗の場合のみ相互変換した別形式を検索します（ISBN の OR クエリは実サービスで `illegal query syntax` になるため使用しません）。**HTTP 429 または共有クールダウン中は別形式を検索せず、残りの NDL リクエスト（著者典拠補完・Native の IPv4 再試行を含む）も中止して Open Library へフォールバックします。**
 2. **候補の選択**: 1 回の検索で最大 10 件を取得し、著者典拠 ID の有無、NDL 自身の書誌、メタデータの充足度を基に最良候補を選びます。
 3. **取得フィールド**: タイトル・読み、著者・読み・NDL 典拠 ID、出版社、出版日、解説、シリーズ名・読み、別タイトル・読み、巻次・読み、価格、ページ数、全国書誌番号（JPNO）、NDL URL。
 4. **パース**: `#material` の書誌情報のみを対象とし、管理情報・個体情報の値を混入させません。SRU 診断エラーや途中で切れたレコードは「検索結果なし」と区別します。
+5. **エラー分類とログ**: 上流 NDL が返した HTTP ステータスと、Worker コーディネータ内部のタイムアウト・通信失敗を別の失敗種別として扱い、構造化ログに `upstream_status`・`duration_ms`・`failure_cause` などを記録します（詳細は §4）。
 
 ---
 
@@ -32,14 +33,14 @@ ISBN 登録時に書誌情報を取得する第一候補です。
 - **エンドポイント**: `https://id.ndl.go.jp/auth/ndla/sparql`（[公式案内](https://id.ndl.go.jp/information/sparql-11/)）
 - **方式**: URL エンコードした `query` と `format=json` を POST 送信（旧 `output=json` は不使用）
 - **一括検索**: 典拠 ID が不足する著者だけを最大 50 名ずつ `VALUES` 句にまとめて 1 クエリで照会します。
-- **対応付けと失敗時**: 結果に位置情報を含めて応答順に依存せず対応付け、既存の典拠 ID は上書きしません。同名候補が一意に特定できない場合や他機関 URI は採用しません。典拠補完が失敗しても、取得済みの書籍・著者情報は保持します。
+- **対応付けと失敗時**: 結果に位置情報を含めて応答順に依存せず対応付け、既存の典拠 ID は上書きしません。同名候補が一意に特定できない場合や他機関 URI は採用しません。典拠補完が失敗しても、取得済みの書籍・著者情報は保持します。HTTP 429 または共有クールダウン中は残りの著者バッチを送信せず、共有クールダウンを NDL 書誌検索と共通で更新します。
 
 ---
 
 ## 3. Open Library Search API（NDL 未検出・取得失敗時のフォールバック）
 
 - **エンドポイント**: `https://openlibrary.org/search.json`（[Search API](https://openlibrary.org/dev/docs/api/search) / [利用ガイド](https://openlibrary.org/developers/api) / [ライセンス](https://openlibrary.org/developers/licensing)）
-- **切り替え条件**: NDL で ISBN-10 / ISBN-13 の**両方**を検索した結果、未検出（0 件または SRU 診断 `info:srw/diagnostic/1/1`「Record does not exist」）の場合、または取得に失敗（HTTP 5xx・タイムアウト・通信失敗・不正な応答など）した場合に使用します。NDL の失敗を「未登録」と扱わず、Open Library の結果で登録を継続します。
+- **切り替え条件**: NDL で ISBN-10 / ISBN-13 の**両方**を検索した結果、未検出（0 件または SRU 診断 `info:srw/diagnostic/1/1`「Record does not exist」）の場合、または取得に失敗（HTTP 4xx/5xx・HTTP 429・共有クールダウン中・タイムアウト・通信失敗・不正な応答など）した場合に使用します。NDL の失敗を「未登録」と扱わず、Open Library の結果で登録を継続します。NDL のクールダウンは Open Library の呼び出しをブロックしません。
 - **検索と版の照合**: `isbn:(...)` で最大 5 作品を取得し、親作品全体ではなく入力／変換済み ISBN に一致する `editions.docs` のタイトル・出版社・刊行日を採用します（著者名は作品の `author_name` を使用）。Open Library の Covers API は呼び出しません。
 - **登録ソースと日付**: 新規登録時の `source` は `"open_library"`。JPNO・NDL URL・NDL 典拠 ID は未設定とし、説明・表紙の Amazon 補完は維持します。日付は `YYYY-MM-DD` / `YYYY-MM-NN` / `YYYY-NN-NN` 形式へ正規化します。
 - **失敗時の扱い**:
@@ -62,8 +63,24 @@ ISBN 登録時に書誌情報を取得する第一候補です。
 | 送信間隔 | 各リクエスト送信前に最低 **2 秒**待機（初回・失敗・キャンセル後の次回も含む）。前の応答本文の取得完了まで次を送らない |
 | Native の直列化 | プロセス内非同期ロック + OS 一時ディレクトリ内の `dantalian-ndl-request.lock` によるファイルロック。ロック取得失敗時は迂回せずエラー |
 | Worker の直列化 | `NDL_COORDINATOR` にバインドした `NdlCoordinator` Durable Object（固定名 `ndl`、マイグレーション `ndl-coordinator-v1`）へ集約。バインド欠如時はエラー |
-| タイムアウト | 応答本文を含め Native は **30 秒**、Worker は **10 秒**（タイムアウト・キャンセル時は外部通信も中止） |
-| 制御の範囲 | 別マシン・別 OS ユーザー・異なる Worker デプロイ・Native/Worker 間ではロックを共有しないため、併用時は運用側で多重アクセスを避ける |
+| タイムアウト | 応答ヘッダーと本文を合わせて Native / Worker とも **30 秒**（Native は送信と本文読み取りを同一期限で制限、Worker はコーディネータが 30 秒で中断し外部通信も中止）。Worker の Open Library は従来どおり **10 秒** |
+| 429 時の扱い | NDL（SRU・著者典拠）の HTTP 429 で共有クールダウンを開始し、別 ISBN 表記・Native の IPv4 再試行・残りの著者バッチを中止。Open Library へのフォールバックは継続 |
+| バックオフ | 連続する NDL HTTP 429 に対し **10 → 20 → 40 → 80 秒**（以降は 80 秒を繰り返し）。完了した NDL 2xx 応答で連続回数とクールダウンをリセット |
+| `Retry-After` | 上流の `Retry-After`（delta-seconds または HTTP-date）を解析して保持し、待機時間は `max(バックオフ, Retry-After)`（上限 24 時間）。上流がヘッダーを返さない場合はバックオフ値を `Retry-After` として返す |
+| 共有クールダウン | Native はプロセス全体で共有。Worker は `NdlCoordinator` Durable Object が全 API アイソレート向けに共有し、DO ストレージへ保存して eviction 後も維持。クールダウン中は上流へ送信せず即座に拒否する |
+| 制御の範囲 | 別マシン・別 OS ユーザー・異なる Worker デプロイ・Native/Worker 間ではロックやクールダウンを共有しないため、併用時は運用側で多重アクセスを避ける |
+
+### 失敗時のエラー分類
+
+| 状況 | Worker の登録 API | Native の登録 API | エラー本文の例 |
+| --- | --- | --- | --- |
+| 上流 NDL が HTTP 502 などを返した | `502` | `502` | `NDL upstream returned HTTP 502` |
+| 上流 NDL の HTTP 429 | `503` + `Retry-After` | `502`（本文に `Retry-After` 秒数を含む） | `NDL upstream returned HTTP 429` |
+| 共有クールダウンにより送信を拒否 | `503` + `Retry-After` | `502`（本文に残り秒数を含む） | `NDL request blocked by shared cooldown; retry after N seconds` |
+| 内部タイムアウト（応答ヘッダー待ち・本文読み取り） | `504`（`NDL request timed out after 30 seconds (Worker coordinator)`） | `502`（`NDL request timed out after 30 seconds`） | 上流 HTTP 502 とは別の失敗種別・文言 |
+| 通信失敗・不正な応答 | `502` | `502` | 原因を含む（`NDL response could not be parsed: ...` など） |
+
+NDL と Open Library の両方が失敗した場合は、NDL 側の失敗を先頭に `; Open Library fallback failed: ...` を連結します。Worker では HTTP ステータスと `Retry-After` も NDL 側の分類に従い、Native は従来どおり `502` を返しつつ本文の失敗種別・文言で区別します。上流ステータス・応答時間・失敗原因は Native の `tracing` 構造化フィールド、Worker の 1 行 JSON ログ（`upstream_status`, `duration_ms`, `outcome`, `failure_cause`, `retry_after_seconds`, `cooldown_seconds`, `backoff_seconds`, `consecutive_rate_limits` など）に記録します。
 
 ### 契約回帰テスト
 
@@ -84,7 +101,8 @@ NDL / Open Library には表紙画像が含まれないため、商品ページ�
    1. `img#landingImage` の `data-old-hires`
    2. `img#landingImage` の `data-a-dynamic-image`（JSON キーのうち文字列長が最長のもの）
    3. `img#imgBlkFront` の `src`
-4. **保存**: SHA3-256（URL-safe Base64）+ 拡張子（`Content-Type` から判定）で保存し、既存ファイルがあれば再ダウンロードをスキップします。
+4. **人間確認・CAPTCHA ページの検出**: 検索結果や商品詳細の代わりに返される anti-bot ページ（`checkpointForm`・`/checkpoint/validate`・`continueCheck` 等を持つチェックボックス式の人間確認ページ、`/errors/validateCaptcha`・`captchacharacters` 等を持つ CAPTCHA ページ）を検出した場合、その応答を商品データとして解釈せず、Amazon の取得処理を直ちに中止します（Native / Worker 共通）。チェックボックスの操作やフォームの自動送信、CAPTCHA の解読は行わず、別の検索 URL・別の商品候補・年齢確認後の再取得・IPv4 フォールバック・遅延リトライも発行しません。この場合、Amazon 由来の補完情報（表紙・説明・発売日・CD タイトル）だけを諦め、NDL / Open Library / MusicBrainz / Discogs 等から取得済みの書誌・カバーはそのまま登録します。商品情報を 1 つも含まない詳細応答も有効な商品として扱いません。
+5. **保存**: SHA3-256（URL-safe Base64）+ 拡張子（`Content-Type` から判定）で保存し、既存ファイルがあれば再ダウンロードをスキップします。表紙 URL が画像以外（HTML の確認ページ等）を返した場合は保存しません。
 
 ---
 

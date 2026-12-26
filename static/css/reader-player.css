@@ -15,14 +15,14 @@
     max-width: min(88vw, 360px);
     padding: 8px 10px;
     border: 1px solid rgba(255, 255, 255, 0.16);
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: rgba(10, 14, 22, 0.78);
     -webkit-backdrop-filter: blur(12px);
     backdrop-filter: blur(12px);
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
     color: #f2f4f8;
     font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
-    font-size: 13px;
+    font-size: var(--font-size-sm);
     line-height: 1.4;
     box-sizing: border-box;
     user-select: none;
@@ -61,7 +61,7 @@
     background: transparent;
     color: #f2f4f8;
     font: inherit;
-    font-size: 14px;
+    font-size: var(--font-size-md);
     cursor: pointer;
 }
 
@@ -104,6 +104,6 @@
 .reader-player-time {
     flex: none;
     color: rgba(242, 244, 248, 0.8);
-    font-size: 12px;
+    font-size: var(--font-size-xs);
     font-variant-numeric: tabular-nums;
 }

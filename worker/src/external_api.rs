@@ -6,6 +6,7 @@ use std::time::Duration;
 use url::Url;
 use worker::{AbortController, Delay, Fetch, Response, Result};
 
+pub(crate) mod lookup_error;
 pub(crate) mod ndl;
 mod ndl_sru;
 mod open_library;
@@ -145,31 +146,51 @@ fn response_too_large(label: &str, limit: usize) -> worker::Error {
     ))
 }
 
+/// ISBN lookup with the Open Library fallback. NDL failures keep their
+/// typed shape so the caller can map them to the right HTTP status (502
+/// upstream, 503 rate limited/cooldown, 504 coordinator timeout) and
+/// `Retry-After`; fallback semantics are unchanged (NDL failure + OL miss
+/// surfaces the NDL error, both failing combines both causes, NDL miss +
+/// OL failure surfaces the OL error).
 pub(crate) async fn lookup_isbn(
     env: &worker::Env,
     isbn: &str,
-) -> Result<Option<(NdlBook, &'static str)>> {
+) -> std::result::Result<Option<(NdlBook, &'static str)>, lookup_error::LookupError> {
     let variants = dantalian::amazon::isbn_lookup_variants(isbn);
     let ndl_failure = match ndl::lookup_isbn(env, &variants).await {
         Ok(Some(book)) => return Ok(Some((book, "ndl"))),
         Ok(None) => None,
         Err(error) => {
-            let message = error.to_string();
-            worker::console_warn!("NDL lookup failed: {message}. Falling back to Open Library...");
-            Some(message)
+            lookup_error::log_upstream(lookup_error::UpstreamLog {
+                event: "ndl_lookup_fallback",
+                provider: "NDL",
+                operation: "isbn_lookup",
+                upstream_status: None,
+                duration_ms: 0,
+                outcome: "fallback_to_open_library",
+                failure_cause: Some(error.failure_cause()),
+                retry_after_seconds: error.retry_after_seconds(),
+                cooldown_seconds: error.retry_after_seconds(),
+                backoff_seconds: None,
+                consecutive_rate_limits: None,
+                detail: &error.to_string(),
+                warn: true,
+            });
+            Some(error)
         }
     };
     match open_library::lookup_isbn(env, &variants).await {
         Ok(Some(book)) => Ok(Some((book, "open_library"))),
         Ok(None) => match ndl_failure {
-            Some(error) => Err(worker::Error::RustError(error)),
+            Some(error) => Err(error),
             None => Ok(None),
         },
-        Err(error) => match ndl_failure {
-            Some(ndl_error) => Err(worker::Error::RustError(format!(
-                "{ndl_error}; Open Library fallback failed: {error}"
-            ))),
-            None => Err(error),
+        Err(ol_error) => match ndl_failure {
+            Some(ndl_error) => Err(lookup_error::LookupError::Combined {
+                ndl: Box::new(ndl_error),
+                ol: Box::new(ol_error),
+            }),
+            None => Err(ol_error),
         },
     }
 }

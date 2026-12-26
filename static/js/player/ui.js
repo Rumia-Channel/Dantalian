@@ -75,7 +75,7 @@ function createPlayerUI(rootEl, options = {}) {
                         </button>
                     </div>
                     <div class="player-progress">
-                        <div class="player-progress-bar" data-el="progress-bar" role="slider" aria-label="再生位置" tabindex="0">
+                        <div class="player-progress-bar" data-el="progress-bar" role="slider" aria-label="再生位置" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="0:00">
                             <div class="player-progress-fill" data-el="progress-fill"></div>
                             <div class="player-progress-thumb" data-el="progress-thumb"></div>
                         </div>
@@ -502,8 +502,9 @@ function createPlayerUI(rootEl, options = {}) {
             const playlistAction = playlistMode
                 ? `<button class="player-track-playlist-remove" data-act="remove-playlist-track" data-track-id="${t.id}" data-track-title="${escapeAttr(t.title)}" aria-label="${escapeAttr(t.title)}をプレイリストから削除" title="プレイリストから削除"><span class="material-icons">playlist_remove</span></button>`
                 : `<button class="player-track-playlist-add" data-act="add-track-playlist" data-track-id="${t.id}" aria-label="${escapeAttr(t.title)}をプレイリストに追加" title="プレイリストに追加"><span class="material-icons">playlist_add_check</span></button>`;
+            const rowInteractive = playable && !unavailableOffline;
             html += `
-            <li class="player-track${playable && !unavailableOffline ? "" : " player-track--disabled"}${unavailableOffline ? " is-offline-unavailable" : ""}${t.id === viewTrackId ? " player-track--current" : ""}" data-track-id="${t.id}"${unavailableOffline ? ' title="オフラインのため再生できません（キャッシュ未保存）"' : ""}>
+            <li class="player-track${rowInteractive ? "" : " player-track--disabled"}${unavailableOffline ? " is-offline-unavailable" : ""}${t.id === viewTrackId ? " player-track--current" : ""}" data-track-id="${t.id}"${rowInteractive ? ` role="button" tabindex="0" aria-label="${escapeAttr(t.title)}を再生"` : ' aria-disabled="true"'}${unavailableOffline ? ' title="オフラインのため再生できません（キャッシュ未保存）"' : ""}>
                 <span class="player-track-num">
                     <span class="player-track-num-text">${num}</span>
                     <span class="player-eq" aria-hidden="true"><i></i><i></i><i></i></span>
@@ -544,7 +545,7 @@ function createPlayerUI(rootEl, options = {}) {
             const active = queueIndex === engine.index;
             const unavailableOffline = Boolean(track && track.file_hash && offlineTrackUnavailable(track));
             html += `
-            <li class="player-queue-track${active ? " is-current" : ""}${unavailableOffline ? " is-offline-unavailable" : ""}" data-queue-index="${queueIndex}"${unavailableOffline ? ' title="オフラインのため再生できません（キャッシュ未保存）"' : ""}>
+            <li class="player-queue-track${active ? " is-current" : ""}${unavailableOffline ? " is-offline-unavailable" : ""}" data-queue-index="${queueIndex}"${unavailableOffline ? "" : ` role="button" tabindex="0" aria-label="${escapeAttr(track.title)}を再生"`}${unavailableOffline ? ' title="オフラインのため再生できません（キャッシュ未保存）"' : ""}>
                 <span class="player-queue-track-index">${active ? '<span class="material-icons">equalizer</span>' : String(displayIndex + 1).padStart(2, "0")}</span>
                 <span class="player-queue-track-copy">
                     <strong>${escapeHtml(track.title)}</strong>
@@ -605,7 +606,10 @@ function createPlayerUI(rootEl, options = {}) {
         const pct = (frac * 100).toFixed(3) + "%";
         el["progress-fill"].style.width = pct;
         el["progress-thumb"].style.left = pct;
-        el["time-current"].textContent = viewMode === "live" ? formatTime(pos) : "0:00";
+        const posText = viewMode === "live" ? formatTime(pos) : "0:00";
+        el["time-current"].textContent = posText;
+        el["progress-bar"].setAttribute("aria-valuenow", String(Math.round(frac * 100)));
+        el["progress-bar"].setAttribute("aria-valuetext", `${posText} / ${el["time-total"].textContent}`);
     }
 
     // ---------- ミニ描画 (常に再生中を反映) ----------
@@ -1019,9 +1023,7 @@ function createPlayerUI(rootEl, options = {}) {
         addUiListener(window, "dantalian:offline-availability", rerenderOfflineState);
     }
 
-    addUiListener(el.tracklist, "click", (e) => {
-        if (e.target.closest("[data-act]")) return;
-        const li = e.target.closest(".player-track");
+    const activateTrackRow = (li) => {
         if (!li || li.classList.contains("player-track--disabled")) return;
         const id = parseInt(li.dataset.trackId, 10);
         if (viewMode === "live") {
@@ -1029,11 +1031,23 @@ function createPlayerUI(rootEl, options = {}) {
             engine.playTrackById(id);
         }
         else startViewFromTrack(id);
+    };
+
+    addUiListener(el.tracklist, "click", (e) => {
+        if (e.target.closest("[data-act]")) return;
+        activateTrackRow(e.target.closest(".player-track"));
     });
 
-    addUiListener(el["queue-list"], "click", (e) => {
+    addUiListener(el.tracklist, "keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
         if (e.target.closest("[data-act]")) return;
-        const item = e.target.closest(".player-queue-track");
+        const li = e.target.closest(".player-track");
+        if (!li || e.target !== li) return;
+        e.preventDefault();
+        activateTrackRow(li);
+    });
+
+    const activateQueueRow = (item) => {
         if (!item) return;
         if (item.classList.contains("is-offline-unavailable")) return;
         const queueIndex = parseInt(item.dataset.queueIndex, 10);
@@ -1047,6 +1061,20 @@ function createPlayerUI(rootEl, options = {}) {
             viewMode = "live";
             renderView();
         }
+    };
+
+    addUiListener(el["queue-list"], "click", (e) => {
+        if (e.target.closest("[data-act]")) return;
+        activateQueueRow(e.target.closest(".player-queue-track"));
+    });
+
+    addUiListener(el["queue-list"], "keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        if (e.target.closest("[data-act]")) return;
+        const item = e.target.closest(".player-queue-track");
+        if (!item || e.target !== item) return;
+        e.preventDefault();
+        activateQueueRow(item);
     });
 
     addUiListener(rootEl, "click", (e) => {

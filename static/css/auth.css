@@ -9,11 +9,11 @@
 .auth-dialog-overlay {
     position: fixed;
     inset: 0;
-    z-index: 1000;
+    z-index: var(--z-modal);
     display: grid;
     place-items: center;
     padding: 1rem;
-    background: var(--color-scrim-soft);
+    background: var(--color-overlay);
 }
 
 .auth-dialog-overlay.hidden {
@@ -25,7 +25,7 @@
     padding: 1.5rem;
     border: 1px solid var(--color-border-light);
     border-top: 0.1875rem solid var(--color-primary);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-xl);
     background: var(--color-bg-surface);
     color: var(--color-text-primary);
     box-shadow: var(--shadow-modal);

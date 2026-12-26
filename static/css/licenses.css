@@ -39,7 +39,7 @@
 .licenses-eyebrow {
     margin-bottom: 0.35rem;
     color: var(--color-primary);
-    font-size: 0.72rem;
+    font-size: var(--font-size-xs);
     font-weight: 700;
     letter-spacing: 0.18em;
     text-transform: uppercase;
@@ -66,7 +66,7 @@
 
 .license-summary-grid span {
     color: var(--color-text-secondary);
-    font-size: 0.85rem;
+    font-size: var(--font-size-md);
 }
 
 .license-controls {
@@ -76,13 +76,13 @@
 
 .license-controls label {
     color: var(--color-text-secondary);
-    font-size: 0.9rem;
+    font-size: var(--font-size-md);
 }
 
 .license-filter-status {
     min-height: 1.6em;
     color: var(--color-text-dim);
-    font-size: 0.85rem;
+    font-size: var(--font-size-md);
 }
 
 .license-list {
@@ -127,7 +127,7 @@
 .license-entry-body h4 {
     margin: 1rem 0 0.5rem;
     color: var(--color-text-tertiary);
-    font-size: 0.9rem;
+    font-size: var(--font-size-md);
 }
 
 .license-crate-list {
@@ -148,12 +148,12 @@
 .license-crate-list code {
     margin-left: 0.35rem;
     color: var(--color-text-label);
-    font-size: 0.8rem;
+    font-size: var(--font-size-sm);
 }
 
 .license-crate-list a {
     margin-left: 0.5rem;
-    font-size: 0.8rem;
+    font-size: var(--font-size-sm);
 }
 
 .license-text {

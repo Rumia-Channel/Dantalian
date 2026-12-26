@@ -18,7 +18,7 @@ Native / Worker 両ランタイムの運用仕様、ストレージ・アップ�
 
 ### DB スキーマの整合性
 
-- **Native**: 現行スキーマバージョンは **19**（[`src/db/schema.rs`](../src/db/schema.rs)）。対応版より新しい DB を開いた場合は起動を拒否します。
+- **Native**: 現行スキーマバージョンは **20**（[`src/db/schema.rs`](../src/db/schema.rs)）。v20 は additive 変更で、Server プロファイル用に `audio_jobs` / `multipart_uploads` / `processor_heartbeats` テーブルとインデックスを追加します（§7 参照）。対応版より新しい DB を開いた場合は起動を拒否します。
 - **Worker**: `worker/migrations/` 配下の D1 マイグレーション（最新 `0024_restore_audio_file_names.sql`）を適用します。
 - **整合性制約**: `grand_series_items` の参照整合性（`0016_grand_series_integrity.sql` および Native 側トリガ）により、存在しない書籍・CD・シリーズへの所属を拒否し、対象削除時に関連行を自動削除します。
 
@@ -199,3 +199,25 @@ node --test worker/tests/audio_data_saver_unit.mjs
 WORKER_BASE_URL=http://127.0.0.1:3000 node --test worker/tests/reliability_contract.mjs
 READER_NAVIGATION_BACKEND=native WORKER_BASE_URL=http://127.0.0.1:3000 node --test worker/tests/reader_navigation_contract.mjs
 ```
+
+---
+
+## 7. Server プロファイル（Native + SQLite + Wasabi + 外部 Processor）
+
+Native バイナリを常駐サーバーとして使う第 3 の形態です（プロファイルは `DANTALIAN_PROFILE=server`、ストレージは `DANTALIAN_STORAGE_BACKEND=s3` を必須。Local は従来どおり不変です）。詳細は専用ドキュメントが正本であり、本節は要約のみを置きます。
+
+| 論点 | 要約 | 正本 |
+| --- | --- | --- |
+| 起動・認証 | 管理トークンと Processor トークン（別値・必須）、内部 API は Processor トークンの Bearer のみ、Cookie 状態変更への Origin/CSRF 検査、`/healthz` / `/readyz` / `/version` 公開プローブ、`GET /api/system/status` 運用ステータス | [`docs/NATIVE_SERVER.md`](NATIVE_SERVER.md) §1–§3 |
+| Wasabi / CORS | `WASABI_*`（別名 `S3_*` / `DANTALIAN_S3_*`、`*_FILE` 対応）、既存キー体系 `{prefix}/images/{id}.{ext}` 等は不変、ブラウザ直送用バケット CORS（`GET` / `HEAD` / `PUT`、ETag 等の Expose）、presigned TTL 既定 300 秒 | [`docs/WASABI_AND_CORS.md`](WASABI_AND_CORS.md) |
+| Presigned multipart / 配信 | Worker と同一ルート（init / parts sign / complete / abort / finalize）。8 MiB 未満の音声とカバーは同 Origin 経由でサーバーが Wasabi へ書込。配信は 302 → 短命 presigned GET（`Cache-Control: private, max-age=TTL-60`） | [`docs/NATIVE_SERVER.md`](NATIVE_SERVER.md) §2.5・§4 |
+| 音声ジョブ / Processor | SQLite 永続キュー（claim／lease 30–3600 秒・既定 900、heartbeat は lease/3 を 30–300 秒にクランプ、試行上限 3、冪等キー、失効回復）。外部 `audio_processor` がストリーミングで変換し、一時ワークスペースはディスク上 `/work`（1 ジョブ合計 4 GiB 上限、開始前チェックは concurrency×4 GiB+512 MiB。既定 4.5 GiB）。メモリ目標（サーバー 250 MiB 目安、Processor 384–512 MiB）は **設計目標で未実測** | [`docs/AUDIO_PROCESSOR.md`](AUDIO_PROCESSOR.md) §4.1・§7 |
+| コンテナ | GHCR イメージ2種（`ghcr.io/rumia-channel/dantalian` / `...-audio-processor`、amd64+arm64、非 root uid 10001）、汎用 Quadlet サンプル（`deploy/examples/quadlet/`。ループバック公開のみ・固定制限なし・環境ファイル分離・Podman secrets）、digest 固定と更新順序の互換性（スキーマ v20 は additive、Processor とサーバーの更新順序は入れ替え可能）。本番 VPS インフラは別リポジトリの担当で、サンプルは特定環境を前提にしない | [`docs/OCI_CONTAINERS.md`](OCI_CONTAINERS.md) |
+| バックアップ / 復旧 | Online Backup による DB スナップショット（local / WebDAV / S3）。**メディア本体は含まない**（Wasabi 側で保護）。期限切れ multipart の abort は自セッションのみ、キャッシュは安全に削除可能、既定で破壊的 GC はしない | [`docs/OPERATIONS_BACKUP_RESTORE.md`](OPERATIONS_BACKUP_RESTORE.md) |
+| D1 → SQLite 逆移行 | `wrangler d1 export` のダンプを新規 SQLite へ（dry-run 既定、ステージング＋原子 rename、サイドカー指紋、恒常21テーブル、派生情報の除外）。ツール実装済み・実機未検証（単体テストあり） | [`docs/D1_TO_SQLITE_MIGRATION.md`](D1_TO_SQLITE_MIGRATION.md) |
+| narou.rs 互換 | 設定キー（`narou.url` 等）・接続・EPUB 302・ブラウザ直接取得/変換・IndexedDB・フォールバックは従来契約を維持。公開 URL と内部 URL を混同しないこと | [`docs/NATIVE_SERVER.md`](NATIVE_SERVER.md) §8、[`docs/WASABI_AND_CORS.md`](WASABI_AND_CORS.md) §6 |
+| リソース検証 | 長時間合成音声をモック内部 API＋fake S3 で処理し、RSS / CPU / 出力 / 一時ファイル掃除を測定する再現可能テスト。ホスト実行と rootless Podman のメモリ／CPU 制限実行に対応。ディスク容量は本番事前チェック（既定 4.5 GiB、同時実行数で比例）とは別に、ハーネスのコピー分を含めて見積もる（合成入力サイズ表あり） | [`docs/RESOURCE_TESTING.md`](RESOURCE_TESTING.md) |
+
+> 本節の要約は運用契約です。HTTP 層・SQLite・S3 アダプタの結合はローカル fake S3 の統合テスト（[`tests/server_profile.rs`](../tests/server_profile.rs)）で検証済みですが、本物の Wasabi／OCI ランタイム（rootless Podman／Quadlet／systemd）での E2E とメモリ実測値は未検証です。詳細は各専用ドキュメント末尾の実装状態表を正としてください。
+
+環境変数の完全な例はサーバー側が [`.env.server.example`](../.env.server.example)、Processor 側が [`deploy/examples/quadlet/audio-processor.env.example`](../deploy/examples/quadlet/audio-processor.env.example)（Quadlet サンプル）です。Local 既存項目を含む例は [`.env.sample`](../.env.sample) の Server 節です。

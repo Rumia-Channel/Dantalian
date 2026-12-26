@@ -10,6 +10,7 @@ use aws_sdk_s3::{
     config::{Credentials, Region},
     primitives::ByteStream,
 };
+use dantalian::migration_reverse::{ReverseOptions, run_reverse};
 use reqwest::Client;
 use rusqlite::{Connection, OptionalExtension, params, types::Value};
 use serde::{Deserialize, Serialize};
@@ -127,7 +128,30 @@ struct WasabiUploader {
 
 #[tokio::main]
 async fn main() -> Result<(), String> {
-    run(Args::parse(env::args().skip(1))?).await
+    match CliArgs::parse(env::args().skip(1))? {
+        CliArgs::Forward(args) => run(args).await,
+        CliArgs::Reverse(options) => run_reverse_cli(&options),
+    }
+}
+
+#[derive(Debug)]
+enum CliArgs {
+    Forward(Args),
+    Reverse(ReverseOptions),
+}
+
+fn run_reverse_cli(options: &ReverseOptions) -> Result<(), String> {
+    let report = run_reverse(options)?;
+    println!(
+        "reverse migration {}: target {}; report {}",
+        report.mode,
+        options.target_sqlite.display(),
+        options
+            .effective_report_path()
+            .map(|path| format!("written to {}", path.display()))
+            .unwrap_or_else(|| "not written".to_string())
+    );
+    Ok(())
 }
 
 async fn run(args: Args) -> Result<(), String> {
@@ -280,8 +304,96 @@ impl Args {
     }
 }
 
+impl CliArgs {
+    fn parse<I>(values: I) -> Result<Self, String>
+    where
+        I: Iterator<Item = String>,
+    {
+        let values: Vec<String> = values.collect();
+        if values
+            .iter()
+            .any(|value| value == "--help" || value == "-h")
+        {
+            return Err(usage().to_string());
+        }
+        if values.iter().any(|value| value == "--reverse") {
+            Ok(CliArgs::Reverse(parse_reverse_args(&values)?))
+        } else {
+            Ok(CliArgs::Forward(Args::parse(values.into_iter())?))
+        }
+    }
+}
+
+fn parse_reverse_args(values: &[String]) -> Result<ReverseOptions, String> {
+    let mut d1_export = None;
+    let mut sqlite = None;
+    let mut apply = false;
+    let mut report_path = None;
+    let mut state_path = None;
+    let mut index = 0usize;
+    while index < values.len() {
+        match values[index].as_str() {
+            "--reverse" => {}
+            "--d1-export" => {
+                d1_export = Some(PathBuf::from(next_reverse_value(
+                    values,
+                    &mut index,
+                    "--d1-export",
+                )?))
+            }
+            "--sqlite" => {
+                sqlite = Some(PathBuf::from(next_reverse_value(
+                    values, &mut index, "--sqlite",
+                )?))
+            }
+            "--apply" => apply = true,
+            "--report" => {
+                report_path = Some(PathBuf::from(next_reverse_value(
+                    values, &mut index, "--report",
+                )?))
+            }
+            "--state" => {
+                state_path = Some(PathBuf::from(next_reverse_value(
+                    values, &mut index, "--state",
+                )?))
+            }
+            "--media-root" => {
+                return Err(format!(
+                    "--media-root is not used in reverse mode; reverse migration copies object keys verbatim and transfers no media\n{}",
+                    usage()
+                ));
+            }
+            unknown => return Err(format!("unknown migration option: {unknown}\n{}", usage())),
+        }
+        index += 1;
+    }
+    Ok(ReverseOptions {
+        d1_export: d1_export
+            .ok_or_else(|| format!("--d1-export is required in reverse mode\n{}", usage()))?,
+        target_sqlite: sqlite
+            .ok_or_else(|| format!("--sqlite is required in reverse mode\n{}", usage()))?,
+        apply,
+        report_path,
+        state_path,
+    })
+}
+
+fn next_reverse_value(
+    values: &[String],
+    index: &mut usize,
+    option: &str,
+) -> Result<String, String> {
+    match values.get(*index + 1) {
+        Some(value) if !value.starts_with("--") => {
+            *index += 1;
+            Ok(value.clone())
+        }
+        _ => Err(format!("{option} requires a value\n{}", usage())),
+    }
+}
+
 fn usage() -> &'static str {
-    "usage: dantalian_migrate --sqlite PATH --media-root PATH [--apply] [--state PATH] [--report PATH]"
+    "usage: dantalian_migrate --sqlite PATH --media-root PATH [--apply] [--state PATH] [--report PATH]\n       dantalian_migrate --reverse --d1-export PATH.sql --sqlite NEW_DB [--apply] [--report PATH] [--state PATH]"
 }
 
 fn next_arg<I>(values: &mut I, option: &str) -> Result<String, String>
@@ -1190,6 +1302,237 @@ mod tests {
         );
         assert!(!state.exists());
         fs::remove_dir_all(root).expect("fixture cleanup");
+    }
+
+    fn parse_cli(values: &[&str]) -> Result<CliArgs, String> {
+        CliArgs::parse(values.iter().map(|value| value.to_string()))
+    }
+
+    fn reverse_options(args: CliArgs) -> ReverseOptions {
+        match args {
+            CliArgs::Reverse(options) => options,
+            CliArgs::Forward(_) => panic!("expected reverse arguments"),
+        }
+    }
+
+    #[test]
+    fn reverse_cli_dry_run_defaults() {
+        let options = reverse_options(
+            parse_cli(&["--reverse", "--d1-export", "e.sql", "--sqlite", "t.db"])
+                .expect("reverse args"),
+        );
+        assert!(!options.apply);
+        assert_eq!(options.d1_export, PathBuf::from("e.sql"));
+        assert_eq!(options.target_sqlite, PathBuf::from("t.db"));
+        assert_eq!(options.report_path, None);
+        assert_eq!(options.state_path, None);
+        assert_eq!(options.effective_report_path(), None);
+        assert_eq!(
+            options.effective_state_path(),
+            PathBuf::from("t.db.reverse-migration.json")
+        );
+    }
+
+    #[test]
+    fn reverse_cli_apply_paths() {
+        let options = reverse_options(
+            parse_cli(&[
+                "--reverse",
+                "--d1-export",
+                "e.sql",
+                "--sqlite",
+                "t.db",
+                "--apply",
+                "--report",
+                "r.json",
+                "--state",
+                "s.json",
+            ])
+            .expect("reverse args"),
+        );
+        assert!(options.apply);
+        assert_eq!(
+            options.effective_report_path(),
+            Some(PathBuf::from("r.json"))
+        );
+        assert_eq!(options.effective_state_path(), PathBuf::from("s.json"));
+    }
+
+    #[test]
+    fn reverse_cli_requires_export_and_target() {
+        let missing_export =
+            parse_cli(&["--reverse", "--sqlite", "t.db"]).expect_err("missing export");
+        assert!(
+            missing_export.contains("--d1-export is required"),
+            "{missing_export}"
+        );
+        let missing_target =
+            parse_cli(&["--reverse", "--d1-export", "e.sql"]).expect_err("missing target");
+        assert!(
+            missing_target.contains("--sqlite is required"),
+            "{missing_target}"
+        );
+    }
+
+    #[test]
+    fn reverse_cli_rejects_unknown_partial_and_media_root() {
+        let unknown = parse_cli(&[
+            "--reverse",
+            "--d1-export",
+            "e.sql",
+            "--sqlite",
+            "t.db",
+            "--bogus",
+        ])
+        .expect_err("unknown option");
+        assert!(
+            unknown.contains("unknown migration option: --bogus"),
+            "{unknown}"
+        );
+        let partial = parse_cli(&["--reverse", "--d1-export"]).expect_err("partial option");
+        assert!(
+            partial.contains("--d1-export requires a value"),
+            "{partial}"
+        );
+        let partial_flag_value =
+            parse_cli(&["--reverse", "--d1-export", "--apply", "--sqlite", "t.db"])
+                .expect_err("flag used as value");
+        assert!(
+            partial_flag_value.contains("--d1-export requires a value"),
+            "{partial_flag_value}"
+        );
+        let media = parse_cli(&[
+            "--reverse",
+            "--d1-export",
+            "e.sql",
+            "--sqlite",
+            "t.db",
+            "--media-root",
+            "data",
+        ])
+        .expect_err("media root in reverse mode");
+        assert!(
+            media.contains("--media-root is not used in reverse mode"),
+            "{media}"
+        );
+    }
+
+    #[test]
+    fn help_mentions_forward_and_reverse_modes() {
+        let error = parse_cli(&["--help"]).expect_err("help is an error carrying usage");
+        assert!(error.contains("--media-root"), "{error}");
+        assert!(error.contains("--reverse"), "{error}");
+        assert!(error.contains("--d1-export"), "{error}");
+    }
+
+    #[test]
+    fn forward_cli_still_requires_sqlite_and_media_root() {
+        let missing_media =
+            parse_cli(&["--sqlite", "source.db"]).expect_err("forward mode needs media root");
+        assert!(
+            missing_media.contains("--media-root is required"),
+            "{missing_media}"
+        );
+        match parse_cli(&["--sqlite", "source.db", "--media-root", "data"]).expect("forward args") {
+            CliArgs::Forward(args) => assert!(!args.apply),
+            CliArgs::Reverse(_) => panic!("expected forward arguments"),
+        }
+    }
+
+    fn write_empty_export(root: &Path) -> PathBuf {
+        let canonical = root.join("canonical.db");
+        let mut out = String::from("PRAGMA foreign_keys=OFF;\nBEGIN TRANSACTION;\n");
+        {
+            let db = dantalian::db::Db::new(canonical.to_str().unwrap()).expect("canonical db");
+            let conn = db.0.lock();
+            let mut statement = conn
+                .prepare(
+                    "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, name",
+                )
+                .expect("schema query");
+            let rows = statement
+                .query_map([], |row| row.get::<_, String>(0))
+                .expect("schema rows")
+                .collect::<Result<Vec<_>, _>>()
+                .expect("schema collect");
+            drop(statement);
+            drop(conn);
+            drop(db);
+            for sql in rows {
+                out.push_str(&sql);
+                out.push_str(";\n");
+            }
+        }
+        out.push_str("CREATE TABLE \"_cf_KV\" (key TEXT PRIMARY KEY, value BLOB);\nCOMMIT;\n");
+        let export = root.join("empty-00-export.sql");
+        fs::write(&export, out).expect("empty export");
+        export
+    }
+
+    #[test]
+    fn reverse_dispatch_dry_run_then_apply() {
+        let suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock")
+            .as_nanos();
+        let root = env::temp_dir().join(format!(
+            "dantalian-migrate-reverse-cli-{}-{suffix}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).expect("fixture directory");
+        let export = write_empty_export(&root);
+        let target = root.join("target.db");
+        let report = root.join("report.json");
+
+        let dry_args = parse_cli(&[
+            "--reverse",
+            "--d1-export",
+            export.to_str().unwrap(),
+            "--sqlite",
+            target.to_str().unwrap(),
+            "--report",
+            report.to_str().unwrap(),
+        ])
+        .expect("dry reverse args");
+        match dry_args {
+            CliArgs::Reverse(options) => run_reverse_cli(&options).expect("dry dispatch"),
+            CliArgs::Forward(_) => panic!("expected reverse arguments"),
+        }
+        assert!(!target.exists(), "dry dispatch created the target");
+        assert!(report.exists(), "dry dispatch report missing");
+
+        let apply_args = parse_cli(&[
+            "--reverse",
+            "--d1-export",
+            export.to_str().unwrap(),
+            "--sqlite",
+            target.to_str().unwrap(),
+            "--apply",
+            "--report",
+            report.to_str().unwrap(),
+        ])
+        .expect("apply reverse args");
+        match apply_args {
+            CliArgs::Reverse(options) => {
+                assert!(
+                    options
+                        .effective_state_path()
+                        .to_str()
+                        .unwrap()
+                        .ends_with(".reverse-migration.json")
+                );
+                run_reverse_cli(&options).expect("apply dispatch");
+            }
+            CliArgs::Forward(_) => panic!("expected reverse arguments"),
+        }
+        assert!(target.exists(), "apply dispatch did not create the target");
+        let report_text = fs::read_to_string(&report).expect("report file");
+        assert!(report_text.contains("\"mode\": \"apply\""), "{report_text}");
+        assert!(
+            report_text.contains("\"media_transfer\": \"none\""),
+            "{report_text}"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 #book-count {
-    font-size: 0.78rem;
+    font-size: var(--font-size-sm);
     font-weight: 500;
     letter-spacing: 0.1em;
     color: var(--color-text-dim);
@@ -13,7 +13,7 @@
     gap: 0.3rem;
     padding: 0.4rem 0.75rem;
     color: var(--color-text-secondary);
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
 }
 
 .book-id code {
@@ -63,7 +63,7 @@
     font-family: "Material Icons";
     font-feature-settings: "liga";
     -webkit-font-feature-settings: "liga";
-    font-size: 1rem;
+    font-size: var(--font-size-base);
     color: var(--color-text-dim);
     pointer-events: none;
 }
@@ -125,7 +125,7 @@
 .view-tab {
     font-family: inherit;
     padding: 0.45rem 1rem;
-    font-size: 0.8rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
     letter-spacing: 0.06em;
     background: transparent;
@@ -185,7 +185,7 @@
     font-family: "Material Icons";
     font-feature-settings: "liga";
     -webkit-font-feature-settings: "liga";
-    font-size: 1.25rem;
+    font-size: var(--font-size-xl);
     line-height: 1;
     width: 1.25rem;
     height: 1.25rem;
@@ -211,7 +211,7 @@
 
 .author-group-name {
     font-family: var(--font-serif);
-    font-size: 1.15rem;
+    font-size: var(--font-size-lg);
     font-weight: 600;
     letter-spacing: 0.04em;
     color: var(--color-text-primary);
@@ -222,7 +222,7 @@
 }
 
 .author-group-count {
-    font-size: 0.72rem;
+    font-size: var(--font-size-xs);
     font-weight: 600;
     letter-spacing: 0.06em;
     color: var(--color-text-secondary);
@@ -249,14 +249,20 @@
     align-items: start;
 }
 
+/* グリッド内では row-gap も効くため、平置き用 margin-bottom (2.5rem) との
+   二重計上 (64px) を避けつつ、カード行とは明確に分かれる 1rem だけ残す */
 .book-grid-author .author-group {
     grid-column: 1 / -1;
+    margin-bottom: 1rem;
 }
 
 #book-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(var(--card-min-w), var(--card-max-w)));
     gap: 1rem;
+    /* 行内でカードを上下ストレッチさせない。背の低いカード内に
+       不自然な空白が溜まるより、行末をラギッドにするほうが締まって見える */
+    align-items: start;
 }
 
 .book-card {
@@ -275,7 +281,7 @@
     left: 0.4rem;
     padding: 0.2rem 0.45rem;
     border: 0.0625rem solid rgba(240, 242, 248, 0.3);
-    font-size: 0.62rem;
+    font-size: var(--font-size-xs);
     font-weight: 700;
     letter-spacing: 0.14em;
     background: var(--color-cover-scrim-strong);
@@ -348,7 +354,7 @@
     align-items: center;
     justify-content: center;
     color: var(--color-text-dim);
-    font-size: 0.8rem;
+    font-size: var(--font-size-sm);
 }
 
 .book-info {
@@ -356,7 +362,7 @@
 }
 
 .book-title {
-    font-size: 0.9rem;
+    font-size: var(--font-size-md);
     font-weight: 600;
     margin-bottom: 0.3rem;
     display: -webkit-box;
@@ -366,14 +372,21 @@
 }
 
 .book-author {
-    font-size: 0.8rem;
+    font-size: var(--font-size-sm);
     color: var(--color-text-tertiary);
 }
 
 .book-meta {
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     color: var(--color-text-label);
     margin-top: 0.3rem;
+}
+
+/* CD/AB のカバーは正方形。書籍用の 2/3 額縁に入れると上下に帯が出るため
+   メディア種別ごとにアスペクト比を分ける。 */
+.cd-card-v .book-cover,
+.cd-card-v .book-cover-placeholder {
+    aspect-ratio: 1/1;
 }
 
 .cd-card-v .book-info {
@@ -382,7 +395,7 @@
 
 .cd-card-tracks {
     margin-top: 0.35rem;
-    font-size: 0.65rem;
+    font-size: var(--font-size-xs);
     color: var(--color-text-secondary);
     line-height: 1.45;
 }
@@ -434,24 +447,24 @@
 }
 
 .cd-card-track-has-audio {
-    color: var(--color-success);
+    color: var(--color-text-tertiary);
 }
 
 .cd-card-duration {
     color: var(--color-text-label);
-    font-size: 0.6rem;
+    font-size: var(--font-size-xs);
     margin-left: 0.15rem;
 }
 
 .cd-card-more {
-    font-size: 0.62rem;
+    font-size: var(--font-size-xs);
     color: var(--color-text-label);
     margin-top: 0.15rem;
 }
 
 .cd-card-tracks-empty {
     margin-top: 0.35rem;
-    font-size: 0.65rem;
+    font-size: var(--font-size-xs);
     color: var(--color-text-label);
     font-style: italic;
 }
@@ -471,11 +484,12 @@
     gap: 0.2rem;
     min-height: 1.9rem;
     padding: 0.25rem 0.6rem;
+    white-space: nowrap;
     border: 0.0625rem solid var(--color-border-light);
     border-radius: var(--radius-sm);
     background: transparent;
     color: var(--color-text-secondary);
-    font-size: 0.72rem;
+    font-size: var(--font-size-xs);
     font-weight: 600;
     cursor: pointer;
     transition: background 0.15s, border-color 0.15s, color 0.15s;
@@ -510,13 +524,13 @@ html[data-card-size="sm"] .book-card .book-info {
 }
 
 html[data-card-size="sm"] .book-card .book-title {
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     margin-bottom: 0.15rem;
 }
 
 html[data-card-size="sm"] .book-card .book-author,
 html[data-card-size="sm"] .book-card .book-meta {
-    font-size: 0.65rem;
+    font-size: var(--font-size-xs);
 }
 
 html[data-card-size="sm"] .cd-card-tracks,
@@ -532,5 +546,5 @@ html[data-card-size="sm"] .media-badge {
     top: 0.25rem;
     left: 0.25rem;
     padding: 0.1rem 0.3rem;
-    font-size: 0.55rem;
+    font-size: var(--font-size-xs);
 }

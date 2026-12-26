@@ -1,0 +1,64 @@
+# Dantalian native server — generic rootless Podman / systemd Quadlet sample.
+#
+# This is a self-hosted reference configuration, not production infrastructure
+# management. Host-specific Quadlets, networks, volumes, resource limits,
+# reverse proxies/tunnels, monitoring, backups and auto-update policy belong to
+# the operator (for example in a separate private infrastructure repository).
+#
+# Quick setup (user units; details and secret creation are in README.md):
+#   mkdir -p ~/.config/containers/systemd ~/.config/dantalian
+#   cp deploy/examples/quadlet/dantalian.{container,network} \
+#      deploy/examples/quadlet/dantalian-{data,cache}.volume \
+#      ~/.config/containers/systemd/
+#   cp deploy/examples/quadlet/dantalian.env.example ~/.config/dantalian/dantalian.env
+#   chmod 600 ~/.config/dantalian/dantalian.env
+#   # create Podman secrets referenced below, then:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now dantalian.service
+#
+# The image runs as non-root uid/gid 10001. Named volumes are initialized from
+# the image's /data and /cache directories, which are owned by 10001; no
+# recursive host chown or world-writable mode is required. :Z applies the
+# SELinux container label when SELinux is enabled (ignored on Debian).
+
+[Unit]
+Description=Dantalian native server (rootless container sample)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=ghcr.io/rumia-channel/dantalian:stable
+ContainerName=dantalian
+# Optional automatic updates. Disabled by default; choose stable tag, pinned
+# version, or digest according to your own policy (see README.md).
+#AutoUpdate=registry
+Network=dantalian.network
+# Loopback-only host publishing for standalone use. Remove or adjust this when
+# a reverse proxy / Cloudflare Tunnel talks to the container network directly.
+PublishPort=127.0.0.1:3000:3000
+EnvironmentFile=%h/.config/dantalian/dantalian.env
+Environment=DANTALIAN_PROFILE=server DANTALIAN_STORAGE_BACKEND=s3 DATA_DIR=/data DANTALIAN_CACHE_DIR=/cache BIND_ADDR=0.0.0.0 PORT=3000
+# Credentials are mounted as rootless-Podman-managed secrets, readable only by
+# uid/gid 10001 (mode 0400). *_FILE variables in dantalian.env point to
+# /run/secrets/<target>. The server admin token and processor token are distinct;
+# the processor token is shared only with the Audio Processor container.
+Secret=dantalian-api-token,type=mount,target=dantalian-api-token,uid=10001,gid=10001,mode=0400
+Secret=dantalian-processor-token,type=mount,target=dantalian-processor-token,uid=10001,gid=10001,mode=0400
+Secret=dantalian-wasabi-access-key-id,type=mount,target=dantalian-wasabi-access-key-id,uid=10001,gid=10001,mode=0400
+Secret=dantalian-wasabi-secret-access-key,type=mount,target=dantalian-wasabi-secret-access-key,uid=10001,gid=10001,mode=0400
+Volume=dantalian-data.volume:/data:Z
+Volume=dantalian-cache.volume:/cache:Z
+LogDriver=journald
+
+[Service]
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=60
+# Optional systemd/cgroup resource limits for your host. Uncomment and tune
+# from measured usage; these are examples, not required sample defaults.
+#MemoryHigh=768M
+#MemoryMax=1G
+#CPUQuota=150%
+
+[Install]
+WantedBy=default.target

@@ -24,9 +24,9 @@
 :where(html[data-constrained="true"]) {
     &:root {
         --card-min-w: 7.5rem;
-        --card-max-w: 7.5rem;
+        --card-max-w: 1fr;
         --music-card-min-w: 11rem;
-        --music-card-max-w: 11rem;
+        --music-card-max-w: 1fr;
     }
     &:is(html[data-card-size="lg"]) {
         --card-min-w: 10rem;
@@ -34,9 +34,9 @@
     }
     &:is(html[data-card-size="sm"]) {
         --card-min-w: 5rem;
-        --card-max-w: 5rem;
+        --card-max-w: 1fr;
         --music-card-min-w: 7rem;
-        --music-card-max-w: 7rem;
+        --music-card-max-w: 1fr;
     }
 
     #app {
@@ -48,7 +48,7 @@
     }
 
     .header-brand {
-        font-size: 1.3rem;
+        font-size: var(--font-size-xl);
     }
 
     nav {
@@ -65,7 +65,7 @@
     .settings-form-actions {
         position: sticky;
         bottom: 0.5rem;
-        z-index: 20;
+        z-index: var(--z-sticky);
         margin-left: -0.25rem;
         margin-right: -0.25rem;
         padding: 0.75rem;
@@ -131,7 +131,9 @@
 
     .player-coverwrap {
         position: static;
-        max-width: 18rem;
+        /* 再生コントロールがビューポートに収まるよう、カバーは高さ基準で絞る。
+           18rem 固定だと 844px 級の画面でシャッフル行が下端に切れる */
+        max-width: min(15rem, 42vh);
         margin: 0 auto;
         width: 100%;
     }
@@ -142,7 +144,7 @@
     }
 
     .player-track-title {
-        font-size: 1.5rem;
+        font-size: var(--font-size-2xl);
     }
 
     .player-tracklist {
@@ -168,9 +170,9 @@
 :where(html[data-narrow="true"]) {
     &:root {
         --card-min-w: 6.25rem;
-        --card-max-w: 6.25rem;
+        --card-max-w: 1fr;
         --music-card-min-w: 8.5rem;
-        --music-card-max-w: 8.5rem;
+        --music-card-max-w: 1fr;
     }
     &:is(html[data-card-size="lg"]) {
         --card-min-w: 9rem;
@@ -252,12 +254,6 @@
         flex-direction: column;
     }
 
-    .music-header-actions {
-        width: 100%;
-        justify-content: space-between;
-        margin-left: 0;
-    }
-
     .music-playlist-edit {
         opacity: 1;
     }
@@ -322,23 +318,26 @@
     }
 }
 
+/* スマホ幅でカードが潰れないよう段違いにする。
+   かつて md=5.5rem (88px) で3列116pxの読めないカードになっていた。
+   md=2列 / sm=3列 / lg=1列が 390px 幅の目安。 */
 html[data-compact="true"] {
-    --card-min-w: 5.5rem;
-    --card-max-w: 5.5rem;
+    --card-min-w: 9rem;
+    --card-max-w: 1fr;
     --music-card-min-w: 8.5rem;
-    --music-card-max-w: 8.5rem;
+    --music-card-max-w: 1fr;
 }
 
 html[data-compact="true"][data-card-size="lg"] {
-    --card-min-w: 8.5rem;
-    --music-card-min-w: 9rem;
+    --card-min-w: 12rem;
+    --music-card-min-w: 11rem;
 }
 
 html[data-compact="true"][data-card-size="sm"] {
-    --card-min-w: 3.5rem;
-    --card-max-w: 3.5rem;
+    --card-min-w: 5.5rem;
+    --card-max-w: 1fr;
     --music-card-min-w: 4.5rem;
-    --music-card-max-w: 4.5rem;
+    --music-card-max-w: 1fr;
 }
 
 html[data-compact="true"] #app {
@@ -357,6 +356,19 @@ html[data-compact="true"] #book-grid,
 html[data-compact="true"] .author-group-grid,
 html[data-compact="true"] .book-grid-author {
     gap: 0.75rem;
+}
+
+/* 長いラベルのセグメントボタン (音声出力モード等) はスマホ幅に収まらない。
+   等分で全幅に広げ、必要ならラベルを折り返す */
+html[data-compact="true"] .settings-buttons {
+    width: 100%;
+}
+
+html[data-compact="true"] .settings-buttons .width-btn {
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: normal;
+    line-height: 1.35;
 }
 
 html[data-compact="true"] .settings-bar {
@@ -404,7 +416,7 @@ html[data-compact="true"] .edit-actions {
     justify-content: center;
 }
 
-html[data-compact="true"] .detail-meta {
+html[data-compact="true"] .detail-meta-list {
     grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
 }
 
@@ -429,11 +441,6 @@ html[data-compact="true"] .grand-series-card {
     min-height: 20rem;
 }
 
-/* series.css が !important のため同じ強度で上書きする */
-html[data-compact="true"] .grand-series-covers {
-    grid-template-columns: repeat(4, 1fr) !important;
-}
-
 html[data-compact="true"] .series-list-item,
 html[data-compact="true"] .gs-list-header,
 html[data-compact="true"] .bulk-item {
@@ -450,18 +457,18 @@ html[data-compact="true"] .confirm-box {
 
 html[data-compact="true"] .cd-card-tracks,
 html[data-compact="true"] .cd-card-more {
-    font-size: 0.72rem;
+    font-size: var(--font-size-xs);
 }
 
 html[data-compact="true"] .cd-card-duration {
-    font-size: 0.7rem;
+    font-size: var(--font-size-xs);
 }
 
 html[data-compact="true"] .media-badge,
 html[data-compact="true"] .music-album-badge,
 html[data-compact="true"] .series-label,
 html[data-compact="true"] .gs-item-type {
-    font-size: 0.68rem;
+    font-size: var(--font-size-xs);
 }
 
 html[data-compact="true"] .player-shell {
@@ -515,7 +522,7 @@ html:is([data-compact="true"], [data-narrow="true"], [data-constrained="true"]) 
         grid-row: 1;
         margin: 0;
         padding: 0.75rem 0.75rem 0 0;
-        font-size: 1rem;
+        font-size: var(--font-size-base);
         line-height: 1.4;
     }
 
@@ -523,7 +530,7 @@ html:is([data-compact="true"], [data-narrow="true"], [data-constrained="true"]) 
         grid-column: 2;
         grid-row: 2;
         padding: 0.2rem 0.75rem 0.6rem 0;
-        font-size: 0.8rem;
+        font-size: var(--font-size-sm);
         line-height: 1.5;
         overflow-wrap: anywhere;
     }
@@ -534,7 +541,7 @@ html:is([data-compact="true"], [data-narrow="true"], [data-constrained="true"]) 
         margin-top: 0.55rem;
         padding: 0.5rem 0.75rem 0.35rem;
         border-top: 1px solid var(--color-border);
-        font-size: 0.8rem;
+        font-size: var(--font-size-sm);
         line-height: 1.4;
     }
 
@@ -548,14 +555,14 @@ html:is([data-compact="true"], [data-narrow="true"], [data-constrained="true"]) 
         grid-row: 4;
         margin-top: 0;
         padding: 0 0.75rem 0.45rem;
-        font-size: 0.7rem;
+        font-size: var(--font-size-xs);
     }
 
     & .cd-card-v .cd-card-tracks-empty {
         grid-column: 1 / -1;
         grid-row: 3;
         padding: 0 0.75rem 0.55rem;
-        font-size: 0.75rem;
+        font-size: var(--font-size-sm);
     }
 
     & .cd-card-v .cd-card-actions {
@@ -572,7 +579,7 @@ html:is([data-compact="true"], [data-narrow="true"], [data-constrained="true"]) 
         min-width: 0;
         padding: 0.35rem 0.75rem;
         white-space: nowrap;
-        font-size: 0.8rem;
+        font-size: var(--font-size-sm);
     }
 
     & .cd-card-v .cd-card-action .material-icons {
@@ -614,7 +621,7 @@ html[data-layout^="mobile"] nav {
     left: 0;
     right: 0;
     bottom: 0;
-    z-index: 900;
+    z-index: var(--z-nav);
     margin: 0;
     height: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom));
     overflow-x: auto;
@@ -640,7 +647,7 @@ html[data-layout^="mobile"] nav a {
     min-height: var(--bottom-nav-h);
     padding: 0.3rem 0.3rem;
     margin: 0;
-    font-size: 0.6rem;
+    font-size: var(--font-size-xs);
     letter-spacing: 0;
     white-space: nowrap;
     border-top: 0.125rem solid transparent;
@@ -650,7 +657,7 @@ html[data-layout^="mobile"] nav a {
 
 html[data-layout^="mobile"] .nav-icon {
     display: block;
-    font-size: 1.3rem;
+    font-size: var(--font-size-xl);
 }
 
 html[data-layout^="mobile"] .nav-book-label {
@@ -666,15 +673,6 @@ html[data-layout^="mobile"] nav a.active {
     border-bottom-color: transparent;
 }
 
-/* オーバーレイ表示中に背面のボトムナビが透けて見えるのを防ぐ */
-html[data-layout^="mobile"] body:has(.detail-overlay:not(.hidden)) nav,
-html[data-layout^="mobile"] body:has(.confirm-overlay:not(.hidden)) nav,
-html[data-layout^="mobile"] body:has(.auth-dialog-overlay:not(.hidden)) nav,
-html[data-layout^="mobile"] body:has(.cd-candidate-modal:not([hidden])) nav,
-html[data-layout^="mobile"] body:has(.playlist-modal:not([hidden])) nav,
-html[data-layout^="mobile"] body:has(.player-root.queue-open) nav {
-    visibility: hidden;
-}
 
 /* ---------- モーダルのボトムシート化 ---------- */
 html[data-layout^="mobile"] .detail-overlay,
@@ -745,7 +743,7 @@ html[data-layout^="mobile"] .player-queue {
     input,
     select,
     textarea {
-        font-size: 1rem !important;
+        font-size: var(--font-size-base) !important;
     }
 
     nav a {
@@ -796,13 +794,6 @@ html[data-layout^="mobile"] .player-queue {
 
     .music-album-play-btn {
         box-shadow: 0 0.25rem 1rem rgba(0, 0, 0, 0.5);
-    }
-
-    .playlist-card-delete,
-    .playlist-card-edit {
-        opacity: 1;
-        width: 2.75rem;
-        height: 2.75rem;
     }
 
     .music-playlist-edit,

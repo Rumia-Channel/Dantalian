@@ -98,7 +98,7 @@ function renderTemplate(root, booksOnly) {
         </section>
 
         <div id="detail-overlay" class="detail-overlay hidden" onclick="closeDetail(event)">
-            <div class="detail-modal" onclick="event.stopPropagation()">
+            <div class="detail-modal" role="dialog" aria-modal="true" aria-label="詳細" onclick="event.stopPropagation()">
                 <button type="button" class="detail-close" onclick="closeDetail()" aria-label="閉じる">
                     <span class="material-icons" aria-hidden="true">close</span>
                 </button>

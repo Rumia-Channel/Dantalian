@@ -8,7 +8,6 @@
     cursor: pointer;
     display: flex;
     flex-direction: column;
-    min-height: calc(24rem * var(--card-scale));
 }
 
 .series-card:hover {
@@ -25,16 +24,32 @@
     align-content: center;
 }
 
+/* 列数は JS が件数から出す (1冊だけのシリーズで右側が空洞にならないように)。
+   n1 はタイルが全面に張りすぎないよう幅を抑えて中央に寄せる。 */
+.series-covers--n1 {
+    grid-template-columns: 1fr;
+    max-width: 55%;
+    margin-inline: auto;
+}
+
+.series-covers--n2 { grid-template-columns: repeat(2, 1fr); }
+.series-covers--n3 { grid-template-columns: repeat(3, 1fr); }
+.series-covers--n4 { grid-template-columns: repeat(4, 1fr); }
+.series-covers--n5 { grid-template-columns: repeat(5, 1fr); }
+.series-covers--n6 { grid-template-columns: repeat(6, 1fr); }
+
 .series-covers .book-cover {
     width: 100%;
     aspect-ratio: 2/3;
     object-fit: contain;
+    background: var(--color-bg-input);
     display: block;
 }
 
 .series-covers .book-cover-placeholder {
     width: 100%;
     aspect-ratio: 2/3;
+    background: var(--color-bg-input);
 }
 
 .series-info {
@@ -43,7 +58,7 @@
 }
 
 .series-label {
-    font-size: 0.62rem;
+    font-size: var(--font-size-xs);
     font-weight: 700;
     color: var(--color-primary);
     text-transform: uppercase;
@@ -53,7 +68,7 @@
 
 .series-title {
     font-family: var(--font-serif);
-    font-size: 0.95rem;
+    font-size: var(--font-size-base);
     font-weight: 600;
     letter-spacing: 0.02em;
     margin-bottom: 0.3rem;
@@ -64,7 +79,7 @@
 }
 
 .series-count {
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     color: var(--color-text-secondary);
 }
 
@@ -98,7 +113,7 @@
 }
 
 .series-list-name {
-    font-size: 0.9rem;
+    font-size: var(--font-size-md);
     flex: 1;
     cursor: pointer;
     color: var(--color-text-primary);
@@ -115,7 +130,7 @@
 
 .inline-edit-input {
     padding: 0.2rem 0.4rem;
-    font-size: 0.9rem;
+    font-size: var(--font-size-md);
     border: 0.0625rem solid var(--color-accent);
     background: var(--color-bg-input);
     color: var(--color-text-primary);
@@ -136,7 +151,7 @@
     display: inline-flex;
     align-items: center;
     gap: 0.4rem;
-    font-size: 0.82rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
     letter-spacing: 0.06em;
     padding: 0.5rem 1rem;
@@ -180,7 +195,7 @@
 
 .manage-panel-title {
     font-family: var(--font-serif);
-    font-size: 1.1rem;
+    font-size: var(--font-size-lg);
     font-weight: 600;
     letter-spacing: 0.02em;
     color: var(--color-text-primary);
@@ -191,7 +206,7 @@
 
 .series-empty {
     color: var(--color-muted);
-    font-size: 0.85rem;
+    font-size: var(--font-size-md);
     padding: 1.5rem 0;
     text-align: center;
 }
@@ -211,7 +226,6 @@
     cursor: pointer;
     display: flex;
     flex-direction: column;
-    min-height: calc(28rem * var(--card-scale));
 }
 
 .grand-series-card:hover {
@@ -219,12 +233,8 @@
     border-color: var(--color-border-light);
 }
 
-.grand-series-covers {
-    grid-template-columns: repeat(6, 1fr) !important;
-}
-
 .grand-label {
-    color: var(--color-accent) !important;
+    color: var(--color-accent);
 }
 
 .gs-list-item {
@@ -248,7 +258,7 @@
 
 .gs-list-name {
     font-family: var(--font-serif);
-    font-size: 0.98rem;
+    font-size: var(--font-size-base);
     font-weight: 600;
     flex: 1;
     cursor: pointer;
@@ -263,7 +273,7 @@
     margin-top: 0.5rem;
     padding: 0.5rem;
     background: var(--color-bg-surface);
-    border-radius: 0.25rem;
+    border-radius: var(--radius-sm);
 }
 
 .gs-item {
@@ -271,7 +281,7 @@
     align-items: center;
     gap: 0.5rem;
     padding: 0.3rem 0;
-    font-size: 0.8rem;
+    font-size: var(--font-size-sm);
 }
 
 .gs-item + .gs-item {
@@ -280,12 +290,12 @@
 }
 
 .gs-item-type {
-    font-size: 0.6rem;
+    font-size: var(--font-size-xs);
     font-weight: 600;
     color: var(--color-accent);
     background: var(--color-bg-input);
     padding: 0.1rem 0.35rem;
-    border-radius: 0.2rem;
+    border-radius: var(--radius-sm);
     flex-shrink: 0;
     letter-spacing: 0.02em;
 }
@@ -307,7 +317,7 @@
     color: var(--color-muted);
     cursor: pointer;
     padding: 0 0.25rem;
-    border-radius: 0.2rem;
+    border-radius: var(--radius-sm);
     line-height: 1;
     transition: color 0.15s, background 0.15s;
 }
@@ -367,7 +377,7 @@
 }
 
 .series-item-name {
-    font-size: 0.9rem;
+    font-size: var(--font-size-md);
     flex: 1;
     color: var(--color-text-primary);
 }
@@ -379,7 +389,7 @@
 }
 
 .borrower-notes {
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     color: var(--color-text-dim);
     margin-left: 0.5rem;
 }
