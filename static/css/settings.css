@@ -217,6 +217,27 @@
     flex-wrap: wrap;
 }
 
+/* 長文の説明は折りたたみ、必要なときだけ開く。
+   開閉マーカーはトークン色で控えめに。 */
+.settings-help {
+    margin: 0.4rem 0;
+}
+
+.settings-help > summary {
+    cursor: pointer;
+    font-size: var(--font-size-sm);
+    color: var(--color-primary-hover);
+    user-select: none;
+}
+
+.settings-help > summary:hover {
+    text-decoration: underline;
+}
+
+.settings-help[open] > summary {
+    margin-bottom: 0.3rem;
+}
+
 #dest-fields {
     padding: 0.5rem 0 0.5rem 0.75rem;
     border-left: 0.125rem solid var(--color-border-light);
