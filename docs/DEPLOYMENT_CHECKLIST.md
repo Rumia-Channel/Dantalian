@@ -2,11 +2,15 @@
 
 本番環境（`v*` タグによるデプロイ）およびステージング環境への反映前後で確認するチェックリストです。
 
+> **重要: Cloudflare 実環境の CI/CD は現在無効化中です（VPS + Rootless Podman 環境への移行に伴う）。** 2026-12-26 時点で [`build.yml`](../.github/workflows/build.yml) の `develop` / `staging` / `production` Job は `if: false` で停止しており、Cloudflare Worker / Audio Controller / Cloudflare Containers の配備、D1 / Queue の自動作成、D1 Time Travel 復旧地点の取得とマイグレーション、Secrets 更新、Custom Domain / Routes の反映、Cloudflare Access / workers.dev の実環境検証、実環境 Smoke Test は CI から自動実行されません。既存の Cloudflare 上のリソース・Workers・GitHub Secrets・Wrangler 設定・ソース・スクリプトは変更・削除していません。
+>
+> CI では引き続きビルド・テスト（Bibi、Native、Workers、Audio Processor、WASM、Quadlet、ドキュメント）と [`oci.yml`](../.github/workflows/oci.yml) による GHCR イメージ配布が動作します。正規の `v*` タグ（master 由来）を push すると、独立した `release` Job が GitHub Release を作成します。本書の以下の手順は将来デプロイ Job を復活させる場合および手動運用時のチェックリストとして保持しており、「CI が自動検証」等の記述はデプロイ Job 復活後（または該当リモート操作を実施する場合）に適用されます。
+
 ---
 
 ## 1. デプロイ前の確認
 
-- [ ] `develop` の変更がレビュー済みであり、リリース候補として `master` へ `--no-ff` マージされている（`master` への push で staging、本番は `master` 上の `v*` タグのみでデプロイ）。
+- [ ] `develop` の変更がレビュー済みであり、リリース候補として `master` へ `--no-ff` マージされている（従来手順: `master` への push で staging、本番は `master` 上の `v*` タグのみでデプロイ。現在 CI の develop/staging/production は無効化中）。
 - [ ] バージョン番号が `python scripts/bump_version.py X.Y.Z` で更新され、旧バージョン文字列の残存がない。
 - [ ] Native 環境から移行する場合、SQLite バックアップの取得とリストア確認が完了し、移行スナップショット中の Native 書き込みを停止している。
 - [ ] 本番 D1 の移行前スナップショットについて、D1 Time Travel の復元用ブックマークが記録されている（復元は書き込み停止後に `wrangler d1 time-travel restore` を使用）。
@@ -19,7 +23,7 @@
 ## 2. Cloudflare Access / セキュリティ境界
 
 - [ ] 本番カスタムドメイン（`SERVICE_DOMAIN`）が Cloudflare Access アプリケーションで保護され、明示的な許可ポリシーが設定されている。
-- [ ] `workers.dev` ルートが無効化されており、未認証の `GET /api/health` がアプリへ到達しない（本番 CI が自動検証）。
+- [ ] `workers.dev` ルートが無効化されており、未認証の `GET /api/health` がアプリへ到達しない（デプロイ Job 復活時は本番 CI が自動検証。現在は無効化中のため手動確認）。
 - [ ] 署名付き URL 発行ルートはすべて Access 保護下のアプリ境界内からのみ到達可能である。
 - [ ] `DANTALIAN_STAGING_API_TOKEN`（staging テスト用）は本番トークンと独立したランダム値になっている。
 
@@ -28,7 +32,7 @@
 ## 3. 外部音声プロセッサ（Queue / Container）
 
 - [ ] GitHub Environment `production` の環境変数（Cloudflare API 認証情報、5 つの Wasabi `*_SECRET_NAME`、`DANTALIAN_D1_DATABASE_NAME=dantalian`、`DANTALIAN_AUDIO_JOB_QUEUE=dantalian-audio-jobs`、`SERVICE_DOMAIN`）が揃っている。
-- [ ] `wrangler.audio.toml` を本番へ手動デプロイしていない（CI の描画済み本番設定を使用する）。
+- [ ] `wrangler.audio.toml` を本番へ手動デプロイしていない（CI の描画済み本番設定を使用する。現在 CI デプロイは無効化中）。
 - [ ] 音声プロセッサ用の Wasabi アクセスキーには最小権限 IAM キーを使用し、ルートキーを使っていない。
 - [ ] キューの ack がコンテナ起動後に返され、音声プロセッサのログに機密値や署名付き URL 全文が出力されない。
 - [ ] テスト用の短い音声で Opus / AAC 変換ジョブが `queued → running → completed`（および失敗時リトライ）に遷移することを確認済み。
@@ -49,7 +53,7 @@ Worker 本番環境では全書籍ファイル（EPUB / PDF / ZIP）および 8 
 
 ## 5. デプロイ・スモーク確認
 
-- [ ] CI の全チェック（`bibi` ビルド検証、`native` チェック・テスト、`worker` wasm ビルド・各種契約テスト、deployed E2E）が成功している。
+- [ ] CI の全チェック（`bibi` ビルド検証、`native` チェック・テスト、`worker` wasm ビルド・各種契約テスト）が成功している。deployed E2E・Access / workers.dev 検証・実環境スモークはデプロイ Job 復活時のみ自動実行され、無効化中は手動で確認する。
 - [ ] 静的アセット（`_headers`）のレスポンスに `X-Content-Type-Options` / `X-Frame-Options` / `Referrer-Policy` / `Content-Security-Policy` が付与されている。
 - [ ] 書籍登録、カバー画像アップロード（上限 10 MiB、Worker 経由）、書籍ファイルアップロード（EPUB / PDF / ZIP、Wasabi 直送）、CD・8 MiB 以上の音声アップロード（Wasabi 直送 + ローカル WASM メタデータ解析）が成功し、Network パネルで `PUT` 応答の `ETag` と `/finalize` の `200` を確認できる。
 - [ ] Bibi リーダーで書籍を開き、ブラウザコンソールに CSP 違反が出ない。

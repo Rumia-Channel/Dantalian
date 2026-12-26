@@ -13,8 +13,9 @@ permissions:
   pull-requests: read
 
 # Serialize runs per ref. Only PR runs are cancelled when superseded; push
-# runs (including develop deploys, master staging, and v* production
-# releases) are never cancelled mid-run by a newer run.
+# runs (including v* release-tag validation for GitHub Release, while the
+# Cloudflare deploy jobs are disabled with if: false) are never cancelled
+# mid-run by a newer run.
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -519,7 +520,13 @@ jobs:
 
   develop:
     name: Deploy develop
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/develop' && needs.changes.result == 'success' && needs.changes.outputs.run_deploy == 'true' && needs.native.result == 'success' && needs.worker.result == 'success' && needs.audio.result == 'success' && needs['processor-image'].result == 'success' }}
+    # 【無効化中】VPS + Rootless Podman 環境への移行に伴い、Cloudflare 実環境への
+    # 配備（Worker / Audio Controller / Cloudflare Containers）・リソース自動作成・
+    # D1 マイグレーション・Secrets 更新・workers.dev などの実環境検証を停止する。
+    # 切り替え用の GitHub Variables は設けない。復活時は下の if: false を外し、
+    # コメントアウトした元の条件を戻す（Job 本体は将来の復活のため保持する）。
+    if: false
+    # if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/develop' && needs.changes.result == 'success' && needs.changes.outputs.run_deploy == 'true' && needs.native.result == 'success' && needs.worker.result == 'success' && needs.audio.result == 'success' && needs['processor-image'].result == 'success' }}
     needs: [changes, native, worker, audio, processor-image]
     runs-on: ubuntu-latest
     concurrency:
@@ -748,7 +755,13 @@ jobs:
 
   staging:
     name: Deploy staging
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.changes.result == 'success' && needs.changes.outputs.run_deploy == 'true' && needs.native.result == 'success' && needs.worker.result == 'success' && needs.audio.result == 'success' && needs['processor-image'].result == 'success' }}
+    # 【無効化中】VPS + Rootless Podman 環境への移行に伴い、Cloudflare 実環境への
+    # 配備（Worker / Audio Controller / Cloudflare Containers）・リソース自動作成・
+    # D1 マイグレーション・Secrets 更新・workers.dev などの実環境検証を停止する。
+    # 切り替え用の GitHub Variables は設けない。復活時は下の if: false を外し、
+    # コメントアウトした元の条件を戻す（Job 本体は将来の復活のため保持する）。
+    if: false
+    # if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.changes.result == 'success' && needs.changes.outputs.run_deploy == 'true' && needs.native.result == 'success' && needs.worker.result == 'success' && needs.audio.result == 'success' && needs['processor-image'].result == 'success' }}
     needs: [changes, native, worker, audio, processor-image]
     runs-on: ubuntu-latest
     concurrency:
@@ -974,7 +987,16 @@ jobs:
 
   production:
     name: Deploy production
-    if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.changes.result == 'success' && needs.changes.outputs.run_deploy == 'true' && needs.native.result == 'success' && needs.worker.result == 'success' && needs.audio.result == 'success' && needs['processor-image'].result == 'success' }}
+    # 【無効化中】VPS + Rootless Podman 環境への移行に伴い、Cloudflare 実環境への
+    # 配備（Worker / Audio Controller / Cloudflare Containers）・リソース自動作成・
+    # D1 Time Travel 復旧地点の取得とマイグレーション・Secrets 更新・Custom Domain /
+    # Routes の反映・Cloudflare Access / workers.dev の実環境検証・実環境 Smoke Test
+    # を停止する。切り替え用の GitHub Variables は設けない。復活時は下の if: false
+    # を外し、コメントアウトした元の条件を戻す（Job 本体は将来の復活のため保持する）。
+    # GitHub Release の作成は独立した release Job に移動済みで、この Job の無効化中も
+    # 従来の正規リリースタグから作成できる。
+    if: false
+    # if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.changes.result == 'success' && needs.changes.outputs.run_deploy == 'true' && needs.native.result == 'success' && needs.worker.result == 'success' && needs.audio.result == 'success' && needs['processor-image'].result == 'success' }}
     needs: [changes, native, worker, audio, processor-image]
     runs-on: ubuntu-latest
     concurrency:
@@ -1199,19 +1221,43 @@ jobs:
               raise SystemExit(f"Production version mismatch: expected {expected}, got {actual}")
           print(f"Production Worker version: {actual}")
           PY
+      - name: Clean production deployment files
+        if: always()
+        run: rm -f wrangler.audio.ci.toml audio-controller-secrets.json audio-deploy.log worker/wrangler.ci.toml worker/production-secrets.json worker/d1-recovery-point.json
+
+  # 正規リリースタグ（master 由来の v* タグ）の push で、Cloudflare 実環境への
+  # デプロイを無効化した状態でも GitHub Release を独立して作成する。ビルド・テストを
+  # 担う producer の成功と、production と同じタグ・master 由来の検証を維持する。
+  # 無効化中の production には依存しない。v* タグ push 以外では意図的に skipped となり、
+  # ci-result はその skipped を正常として扱う。
+  release:
+    name: Create GitHub release
+    if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.changes.result == 'success' && needs.changes.outputs.run_deploy == 'true' && needs.native.result == 'success' && needs.worker.result == 'success' && needs.audio.result == 'success' && needs['processor-image'].result == 'success' }}
+    needs: [changes, native, worker, audio, processor-image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Verify release tag is based on master
+        run: |
+          git fetch origin master --no-tags
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/master
       - name: Create GitHub release
         if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release create "${{ github.ref_name }}" --generate-notes
-      - name: Clean production deployment files
-        if: always()
-        run: rm -f wrangler.audio.ci.toml audio-controller-secrets.json audio-deploy.log worker/wrangler.ci.toml worker/production-secrets.json worker/d1-recovery-point.json
 
   ci-result:
     name: Build CI result
     if: always()
-    needs: [changes, bibi, native, audio, worker, processor-image, quadlet, docs, develop, staging, production]
+    # Cloudflare 実環境デプロイを担う develop / staging / production は if: false に
+    # よる意図的な skipped を正常として扱う。release も v* タグ push 以外では
+    # 意図的に skipped となる。failure / cancelled は従来どおり失敗として検出する。
+    needs: [changes, bibi, native, audio, worker, processor-image, quadlet, docs, release, develop, staging, production]
     runs-on: ubuntu-latest
     steps:
       - name: Check needed job results
@@ -1224,14 +1270,29 @@ jobs:
           RESULT_PROCESSOR_IMAGE: ${{ needs['processor-image'].result }}
           RESULT_QUADLET: ${{ needs.quadlet.result }}
           RESULT_DOCS: ${{ needs.docs.result }}
+          RESULT_RELEASE: ${{ needs.release.result }}
           RESULT_DEVELOP: ${{ needs.develop.result }}
           RESULT_STAGING: ${{ needs.staging.result }}
           RESULT_PRODUCTION: ${{ needs.production.result }}
         run: |
           fail=0
+          # skipped is accepted by design: develop/staging/production are disabled
+          # Cloudflare real-environment deploy jobs, and release is skipped outside
+          # v* tag pushes. Only failure/cancelled (and changes not succeeding) fail.
           check() {
             case "$2" in
-              failure|cancelled) echo "::error::job $1 finished with $2"; fail=1 ;;
+              failure|cancelled)
+                echo "::error::job $1 finished with $2"
+                fail=1
+                ;;
+              success|skipped)
+                # success, or an intentional skip (disabled Cloudflare deploy jobs,
+                # release outside v* tags, or change-scoped checks).
+                ;;
+              *)
+                echo "::error::job $1 finished with unexpected result: $2"
+                fail=1
+                ;;
             esac
           }
           check changes "$RESULT_CHANGES"
@@ -1242,6 +1303,7 @@ jobs:
           check processor-image "$RESULT_PROCESSOR_IMAGE"
           check quadlet "$RESULT_QUADLET"
           check docs "$RESULT_DOCS"
+          check release "$RESULT_RELEASE"
           check develop "$RESULT_DEVELOP"
           check staging "$RESULT_STAGING"
           check production "$RESULT_PRODUCTION"

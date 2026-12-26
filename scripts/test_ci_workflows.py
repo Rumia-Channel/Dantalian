@@ -2,6 +2,9 @@
 # Stdlib unittest only (text based; no PyYAML dependency).
 # Run with: python scripts/test_ci_workflows.py
 import re
+import shlex
+import shutil
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -37,6 +40,39 @@ def needs_of(block):
         return [item.strip() for item in match.group(1).split(',') if item.strip()]
     match = re.search(r'(?m)^    needs: ([\w-]+)\s*$', block)
     return [match.group(1)] if match else []
+
+CI_RESULT_ENVS = {
+    'RESULT_CHANGES': 'changes',
+    'RESULT_BIBI': 'bibi',
+    'RESULT_NATIVE': 'native',
+    'RESULT_AUDIO': 'audio',
+    'RESULT_WORKER': 'worker',
+    'RESULT_PROCESSOR_IMAGE': 'processor-image',
+    'RESULT_QUADLET': 'quadlet',
+    'RESULT_DOCS': 'docs',
+    'RESULT_RELEASE': 'release',
+    'RESULT_DEVELOP': 'develop',
+    'RESULT_STAGING': 'staging',
+    'RESULT_PRODUCTION': 'production',
+}
+CLOUDFLARE_DEPLOY_JOBS = {'develop', 'staging', 'production'}
+
+def ci_result_script(block):
+    step = re.search(r'(?ms)^      - name: Check needed job results\n(.*?)(?=^      - |\Z)', block)
+    if step is None:
+        raise AssertionError('ci-result result step not found')
+    run = re.search(r'(?m)^        run: \|\n((?:          .*\n|\n)*)', step.group(0))
+    if run is None:
+        raise AssertionError('ci-result run script not found')
+    lines = []
+    for line in run.group(1).splitlines():
+        if not line.strip():
+            lines.append('')
+        else:
+            if not line.startswith('          '):
+                break
+            lines.append(line[10:])
+    return '\n'.join(lines)
 
 class WorkflowBase(unittest.TestCase):
     @classmethod
@@ -91,7 +127,7 @@ class BuildWorkflowTest(WorkflowBase):
             self.assertIn("needs.changes.outputs.duplicate_pr_push != 'true'", self.build[job], job)
 
     def test_job_graph(self):
-        self.assertEqual(set(self.build), {'changes','bibi','native','audio','worker','processor-image','quadlet','docs','develop','staging','production','ci-result'})
+        self.assertEqual(set(self.build), {'changes','bibi','native','audio','worker','processor-image','quadlet','docs','release','develop','staging','production','ci-result'})
         self.assertChangesJob(self.build, 'build.yml')
         self.assertAggregator(self.build, self.build_order, 'Build CI result', 'build.yml')
 
@@ -123,22 +159,53 @@ class BuildWorkflowTest(WorkflowBase):
         self.assertIn('container/dist', block)
         self.assertEqual(self.build_text.count('*download-audio'), 3)
 
-    def test_deploy_contracts(self):
+    def test_deploy_jobs_disabled_but_bodies_preserved(self):
         for job, ref in (('develop', "github.ref == 'refs/heads/develop'"), ('staging', "github.ref == 'refs/heads/master'"), ('production', "startsWith(github.ref, 'refs/tags/v')")):
             block = self.build[job]
             self.assertEqual(set(needs_of(block)), {'changes', 'native', 'worker', 'audio', 'processor-image'}, job)
-            self.assertIn("github.event_name == 'push'", block, job)
-            self.assertIn(ref, block, job)
-            self.assertIn('run_deploy', block, job)
+            self.assertRegex(block, r'(?m)^    if: false\s*$', job + ' must be hard-disabled with if: false')
+            self.assertNotRegex(block, r'(?m)^    if: \$', job + ' must not keep an active if expression')
+            commented = [line.strip()[2:] for line in block.splitlines() if line.strip().startswith('# if: ${{')]
+            self.assertEqual(len(commented), 1, job + ' must keep the original if condition as a comment')
+            original = commented[0]
+            self.assertIn("if: ${{ !cancelled() && github.event_name == 'push'", original, job)
+            self.assertIn(ref, original, job)
+            self.assertIn('run_deploy', original, job)
+            for producer in ('native', 'worker', 'audio', "needs['processor-image']"):
+                self.assertIn(producer + ".result == 'success'", original, job + ' original producer gate ' + producer)
+            self.assertIn('VPS + Rootless Podman', block, job + ' must record why it is disabled')
+            self.assertNotIn("result != 'failure'", block, job)
+            # The deploy body stays in place for future revival.
             for needle in ('worker/build/worker/shim.mjs', 'worker/build/index.js', 'worker/build/index_bg.wasm', 'worker/public/index.html', 'container/dist/audio_processor'):
                 self.assertIn(needle, block, job + ' release-file check: ' + needle)
             self.assertIn('*download-audio', block, job)
             self.assertIn('name: worker-release', block, job)
-            # Skipped transitive producers must not let a deploy run without
-            # artifacts (e.g. a failed Bibi job skips native/worker).
-            for producer in ('native', 'worker', 'audio', "needs['processor-image']"):
-                self.assertIn(producer + ".result == 'success'", block, job + ' producer ' + producer)
-            self.assertNotIn("result != 'failure'", block, job)
+            self.assertIn('npx wrangler deploy --config wrangler.ci.toml', block, job)
+            self.assertIn('npx wrangler deploy --config wrangler.audio.ci.toml', block, job)
+        self.assertNotIn('Create GitHub release', self.build['production'])
+        self.assertNotIn('gh release create', self.build['production'])
+
+    def test_github_release_job_is_independent(self):
+        block = self.build['release']
+        needs = needs_of(block)
+        self.assertEqual(set(needs), {'changes', 'native', 'worker', 'audio', 'processor-image'})
+        self.assertNotIn('production', needs, 'release must not wait for the disabled Cloudflare deploy')
+        self.assertNotIn('if: false', block)
+        self.assertRegex(block, r'(?m)^    if: \$\{\{ !cancelled\(\)')
+        self.assertIn("github.event_name == 'push'", block)
+        self.assertIn("startsWith(github.ref, 'refs/tags/v')", block)
+        self.assertIn('run_deploy', block)
+        for producer in ('native', 'worker', 'audio', "needs['processor-image']"):
+            self.assertIn(producer + ".result == 'success'", block, 'release producer gate ' + producer)
+        self.assertIn('permissions:\n      contents: write', block)
+        self.assertIn('fetch-depth: 0', block)
+        self.assertIn('name: Verify release tag is based on master', block)
+        self.assertIn('git fetch origin master --no-tags', block)
+        self.assertIn('git merge-base --is-ancestor "$GITHUB_SHA" origin/master', block)
+        self.assertIn('GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}', block)
+        self.assertIn('gh release create "${{ github.ref_name }}" --generate-notes', block)
+        for cloudflare_token in ('CLOUDFLARE_', 'wrangler', '*download-audio', 'worker-release', 'container/dist'):
+            self.assertNotIn(cloudflare_token, block, 'release must stay independent of Cloudflare deployment')
 
     def test_native_and_audio_gates(self):
         self.assertEqual(set(needs_of(self.build['native'])), {'changes', 'bibi'})
@@ -251,6 +318,55 @@ class ReferencedScriptsTest(WorkflowBase):
         for key in change_scope.OUTPUT_KEYS:
             self.assertIn(key, self.build_text)
             self.assertIn(key, self.oci_text)
+
+@unittest.skipUnless(shutil.which('bash'), 'bash not available')
+class BuildCiResultBehaviorTest(WorkflowBase):
+    def run_aggregator(self, **overrides):
+        results = {key: 'success' for key in CI_RESULT_ENVS}
+        results.update(overrides)
+        # Export inside the script too: on Windows, a WSL/Git Bash child may not
+        # receive arbitrary POSIX environment variable names from subprocess.
+        exports = '\n'.join(
+            'export ' + key + '=' + shlex.quote(value)
+            for key, value in results.items()
+        )
+        script = exports + '\n' + ci_result_script(self.build['ci-result'])
+        return subprocess.run(
+            ['bash', '-s'],
+            # Pass bytes so Windows does not translate LF to CRLF for bash.
+            input=script.encode('utf-8'),
+            capture_output=True,
+            timeout=30,
+        )
+
+    def test_intentional_skips_are_normal(self):
+        cloudflare_skipped = {
+            key: 'skipped' for key, job in CI_RESULT_ENVS.items()
+            if job in CLOUDFLARE_DEPLOY_JOBS
+        }
+        # Normal push/PR runs: release is not tagged, and Cloudflare deploys are disabled.
+        proc = self.run_aggregator(RESULT_RELEASE='skipped', **cloudflare_skipped)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        # Official v* tag push: release succeeds, Cloudflare deploys remain skipped.
+        proc = self.run_aggregator(RESULT_RELEASE='success', **cloudflare_skipped)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_any_needed_job_failure_or_cancelled_still_fails(self):
+        for key, job in CI_RESULT_ENVS.items():
+            for outcome in ('failure', 'cancelled'):
+                with self.subTest(job=job, outcome=outcome):
+                    proc = self.run_aggregator(**{key: outcome})
+                    self.assertNotEqual(proc.returncode, 0, job + ' ' + outcome + ' must fail the aggregate')
+
+    def test_changes_must_succeed_and_unknown_result_fails(self):
+        for outcome in ('skipped', 'failure', 'cancelled'):
+            with self.subTest(changes=outcome):
+                proc = self.run_aggregator(RESULT_CHANGES=outcome)
+                self.assertNotEqual(proc.returncode, 0, 'changes ' + outcome + ' must fail the aggregate')
+        for outcome in ('', 'neutral', 'unexpected'):
+            with self.subTest(release=outcome):
+                proc = self.run_aggregator(RESULT_RELEASE=outcome)
+                self.assertNotEqual(proc.returncode, 0, 'unexpected release result must fail the aggregate')
 
 if __name__ == '__main__':
     unittest.main()

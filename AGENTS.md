@@ -43,7 +43,7 @@
   - 更新対象: `Cargo.toml`、`worker/Cargo.toml`（package version と `dantalian` 依存の version）、`about.hbs`（ライセンスページの `Dantalian X.Y.Z` 表記）、`Cargo.lock` / `worker/Cargo.lock`（`cargo check` で再生成）
 - バージョンバンプは `develop` でコミットし、`master` へ `git merge --no-ff develop` で合流させること（fast-forward 禁止）。
 - タグは `master` 上でアノテーテッドタグとして切る: `git tag -a vX.Y.Z -m "Dantalian vX.Y.Z: <変更概要>"`
-- `git push origin master vX.Y.Z develop` で master・タグ・develop をまとめてプッシュする。タグプッシュが本番デプロイ CI のトリガー。
+- `git push origin master vX.Y.Z develop` で master・タグ・develop をまとめてプッシュする。`v*` タグの push では、`build.yml` の独立した `release` Job が master 由来のタグとビルド・テスト成功を検証して GitHub Release を作成する。Cloudflare 実環境デプロイ Job（develop / staging / production）は VPS + Rootless Podman 環境への移行に伴い `if: false` で無効化中。
 - タグを切る前に `git grep "旧バージョン" -- '*.toml' '*.hbs'` で残存バージョン表記がないか確認すること。
 
 ## 機能単位のコミット

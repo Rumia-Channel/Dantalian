@@ -172,12 +172,12 @@ cargo test --manifest-path worker/Cargo.toml
 | [`docs/EXTERNAL_APIS.md`](docs/EXTERNAL_APIS.md) | NDL サーチ・Web NDL Authorities・Open Library・Amazon・DLsite・narou.rs の連携仕様とレート制御 |
 | [`docs/TECHNICAL_REFERENCE.md`](docs/TECHNICAL_REFERENCE.md) | Native / Worker 比較、アップロード上限・presigned multipart、S3 同期、省データ再生、API 更新契約、回帰テスト |
 | [`docs/MIGRATION_RUNBOOK.md`](docs/MIGRATION_RUNBOOK.md) | `dantalian_migrate` を使った Native (SQLite) → Worker (D1 + Wasabi) 移行手順書 |
-| [`docs/DEPLOYMENT_CHECKLIST.md`](docs/DEPLOYMENT_CHECKLIST.md) | Cloudflare Workers / D1 / Wasabi / Audio Processor の本番デプロイチェックリスト |
+| [`docs/DEPLOYMENT_CHECKLIST.md`](docs/DEPLOYMENT_CHECKLIST.md) | Cloudflare Workers / D1 / Wasabi / Audio Processor の本番デプロイチェックリスト（GitHub Actions の自動デプロイは無効化中） |
 | [`docs/NATIVE_SERVER.md`](docs/NATIVE_SERVER.md) | Server プロファイル（Native + SQLite + Wasabi）: 起動条件、エンドポイント、認証／CSRF、presigned 配信、リソース設定 |
 | [`docs/WASABI_AND_CORS.md`](docs/WASABI_AND_CORS.md) | Wasabi 環境変数（別名・`*_FILE`）、オブジェクトキー、バケット CORS ルール例、セキュリティ境界 |
 | [`docs/AUDIO_PROCESSOR.md`](docs/AUDIO_PROCESSOR.md) | SQLite 永続ジョブキューと外部 Audio Processor: claim／リース、環境変数、死活監視、メモリ目標（未実測） |
 | [`docs/OCI_CONTAINERS.md`](docs/OCI_CONTAINERS.md) | GHCR イメージ（`ghcr.io/rumia-channel/dantalian` ほか）、タグ、Quadlet デプロイ、更新／切り戻し |
-| [`docs/CI_OPTIMIZATION.md`](docs/CI_OPTIMIZATION.md) | 変更範囲による CI 実行判定、ビルドコンテキスト最適化、OCI/Worker 依存グラフ、キャッシュ、実測と Required Checks |
+| [`docs/CI_OPTIMIZATION.md`](docs/CI_OPTIMIZATION.md) | 変更範囲による CI 実行判定、ビルドコンテキスト最適化、OCI/Worker 依存グラフ、キャッシュ、実測、Cloudflare 実環境デプロイ無効化と独立 GitHub Release、Required Checks |
 | [`docs/D1_TO_SQLITE_MIGRATION.md`](docs/D1_TO_SQLITE_MIGRATION.md) | D1 → SQLite 逆移行（Worker から Native Server へ。ツール実装済み・実機未検証） |
 | [`docs/OPERATIONS_BACKUP_RESTORE.md`](docs/OPERATIONS_BACKUP_RESTORE.md) | DB バックアップ（Online Backup）と復旧手順、期限切れセッション／キャッシュの掃除、Wasabi 保護の境界 |
 | [`docs/RESOURCE_TESTING.md`](docs/RESOURCE_TESTING.md) | Audio Processor の長時間音声・メモリ制限下での再現可能な負荷テスト（ホスト／rootless Podman コンテナ）と測定手順 |

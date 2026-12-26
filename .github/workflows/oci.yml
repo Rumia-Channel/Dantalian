@@ -3,9 +3,12 @@ name: oci
 # Builds, smoke-tests and publishes the two OCI images:
 #   ghcr.io/rumia-channel/dantalian
 #   ghcr.io/rumia-channel/dantalian-audio-processor
-# This workflow complements (does not replace) build.yml, which remains the
-# Cloudflare Worker deployment pipeline. No production secrets are used here;
-# GHCR pushes use the automatic GITHUB_TOKEN (packages: write).
+# This is the independent GHCR distribution pipeline for the Native Server and
+# Audio Processor images. It never deploys Cloudflare Workers, Audio Controller,
+# or Cloudflare Containers. In build.yml, the Cloudflare real-environment deploy
+# jobs are currently disabled with `if: false` (VPS + Rootless Podman migration).
+# No Cloudflare production secrets are used here; GHCR pushes use the automatic
+# GITHUB_TOKEN (packages: write).
 
 on:
   push:

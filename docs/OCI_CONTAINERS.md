@@ -1,6 +1,6 @@
 # OCI コンテナ（GHCR イメージ）と Quadlet 運用
 
-Server プロファイル向けの 2 つの OCI イメージ（サーバー本体と Audio Processor）のビルド、配布、デプロイ、更新、切り戻しをまとめます。Cloudflare Worker のデプロイは従来どおり [DEPLOYMENT_CHECKLIST.md](DEPLOYMENT_CHECKLIST.md) の手順です（本書は置き換えません）。
+Server プロファイル向けの 2 つの OCI イメージ（サーバー本体と Audio Processor）のビルド、配布、デプロイ、更新、切り戻しをまとめます。Cloudflare Worker / Audio Controller / Cloudflare Containers のデプロイ手順は [DEPLOYMENT_CHECKLIST.md](DEPLOYMENT_CHECKLIST.md) に残していますが、VPS + Rootless Podman 環境への移行に伴い `build.yml` の `develop` / `staging` / `production` Job は `if: false` で無効化中です。本書の GHCR 配布・Quadlet 手順は別系統で維持しています。
 
 > イメージ名・タグ・ビルド定義はリポジトリ内の実ファイル（[`Dockerfile`](../Dockerfile)、[`container/Dockerfile`](../container/Dockerfile)、[`.github/workflows/oci.yml`](../.github/workflows/oci.yml)）と照合済みです。GitHub Actions（run `51876173516`、`1b70682`、変更範囲フィルタ・明示 COPY 適用後）でビルド・スモーク・両イメージの amd64/arm64 マニフェストの GHCR push 成功を確認済みです。一方、利用者環境での pull と実機起動（rootless Podman／Quadlet デプロイ）は **未検証** です（§8）。
 
@@ -36,7 +36,7 @@ Server プロファイル向けの 2 つの OCI イメージ（サーバー本�
 
 ## 2. GHCR ワークフロー
 
-[`.github/workflows/oci.yml`](../.github/workflows/oci.yml) は独立したワークフローで、`build.yml`（Worker デプロイの正規パイプライン）は置き換えません。本番シークレットは使いません（GHCR へのプッシュは自動発行の `GITHUB_TOKEN` を使用します）。
+[`.github/workflows/oci.yml`](../.github/workflows/oci.yml) は独立したワークフローで、GHCR 向け OCI イメージ（Native Server と Audio Processor）のビルド・Smoke・配布だけを担当します。Cloudflare 実環境への Worker / Audio Controller / Cloudflare Containers 配備は行わず、`build.yml` の無効化中 deploy Job とも独立しています。Cloudflare の本番シークレットは使いません（GHCR へのプッシュは自動発行の `GITHUB_TOKEN` を使用します）。
 
 構成（変更種別ごとの実行範囲・dedupe・実測の詳細は [CI_OPTIMIZATION.md](CI_OPTIMIZATION.md)）:
 
@@ -51,7 +51,7 @@ Server プロファイル向けの 2 つの OCI イメージ（サーバー本�
 | `smoke-processor` | Bibi・verify に依存せず、processor amd64 イメージをローカルビルドして `SMOKE_ONLY=processor` で検証 |
 | `publish-server` / `publish-processor` | **push イベント時のみ**。各イメージを amd64/arm64 のネイティブ runner でビルドし、単一アーキ digest を GHCR へ push。server は bibi/smoke-server/関連 verify、processor は smoke-processor/verify-rust の成功後に限定（processor は Bibi 不要） |
 | `publish-manifest-server` / `publish-manifest-processor` | 各イメージの両アーキ digest を集め `docker buildx imagetools create` で index を作成（タグ: `sha-<8hex>`、`develop`／`stable`、リリースタグ） |
-| `ci-result`（`OCI CI result`） | `always()` の集約チェック。failure/cancelled でのみ失敗、意図的 skip は成功 |
+| `ci-result`（`OCI CI result`） | `always()` の集約チェック。failure/cancelled と想定外の結果でのみ失敗、意図的 skip は成功 |
 
 トリガー: `develop` / `master` への push、`v*` タグ、pull request、手動実行（workflow_dispatch）。手動実行は全検証を走らせますが publish しません。変更種別ごとの実行範囲（docs/サンプルはビルドなし、frontend は server のみ、processor は processor のみ等）は [CI_OPTIMIZATION.md](CI_OPTIMIZATION.md) を参照してください。
 
