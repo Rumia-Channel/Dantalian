@@ -7,7 +7,7 @@
     flex: 1 0 100%;
     padding: 0.6rem 0;
     margin-bottom: 1rem;
-    font-size: 0.8rem;
+    font-size: var(--font-size-sm);
     border-bottom: 0.0625rem solid var(--color-border);
 }
 
@@ -19,7 +19,7 @@
 
 .settings-label {
     color: var(--color-text-secondary);
-    font-size: 0.78rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
     letter-spacing: 0.08em;
 }
@@ -35,7 +35,7 @@
 
 .width-btn {
     padding: 0.25rem 0.65rem;
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
     letter-spacing: 0.04em;
     font-variant-numeric: tabular-nums;
@@ -59,7 +59,7 @@
 
 /* 補足説明の小さいテキスト（フォーム内の注記はこのクラスに統一） */
 .settings-note {
-    font-size: 0.78rem;
+    font-size: var(--font-size-sm);
     color: var(--color-text-dim);
     line-height: 1.6;
     margin: 0.25rem 0;
@@ -76,14 +76,14 @@
 
 .settings-msg-list {
     margin: 0.25rem 0 0 1rem;
-    font-size: 0.8rem;
+    font-size: var(--font-size-sm);
     color: var(--color-text-dim);
 }
 
 /* 操作結果メッセージ（保存・同期など） */
 .settings-msg {
     margin-top: 0.5rem;
-    font-size: 0.85rem;
+    font-size: var(--font-size-md);
     line-height: 1.5;
 }
 
@@ -180,7 +180,7 @@
 
 .settings-form-section h3 {
     font-family: var(--font-serif);
-    font-size: 1.1rem;
+    font-size: var(--font-size-lg);
     font-weight: 600;
     letter-spacing: 0.02em;
     margin: 0 0 1rem;
@@ -196,14 +196,14 @@
 }
 
 .settings-form-label {
-    font-size: 0.9rem;
+    font-size: var(--font-size-md);
     color: var(--color-text-primary);
     cursor: pointer;
     user-select: none;
 }
 
 .settings-form-label-inline {
-    font-size: 0.85rem;
+    font-size: var(--font-size-md);
     font-weight: 500;
     color: var(--color-text-secondary);
     min-width: 8rem;
@@ -217,8 +217,7 @@
     flex-wrap: wrap;
 }
 
-#dest-fields,
-#media-sync-dest-fields {
+#dest-fields {
     padding: 0.5rem 0 0.5rem 0.75rem;
     border-left: 0.125rem solid var(--color-border-light);
     margin-left: 0.5rem;
@@ -235,5 +234,5 @@
 .settings-runtime-note {
     margin: -0.5rem 0 1rem;
     color: var(--color-text-dim);
-    font-size: 0.78rem;
+    font-size: var(--font-size-sm);
 }

@@ -1,14 +1,5 @@
-.music-header-actions {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    margin-left: auto;
-}
-
-.music-create-playlist,
 .playlist-save-button,
-.playlist-cancel-button,
-.playlist-delete-button {
+.playlist-cancel-button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -18,27 +9,21 @@
     border: 1px solid var(--color-border-light);
     border-radius: var(--radius-sm);
     cursor: pointer;
-    font-size: 0.76rem;
+    font-size: var(--font-size-sm);
     font-weight: 700;
     letter-spacing: 0.05em;
     transition: color 0.18s ease, background 0.18s ease, border-color 0.18s ease;
 }
 
-.music-create-playlist,
 .playlist-save-button {
     border-color: var(--color-primary);
     background: var(--color-primary-alpha);
     color: var(--color-primary-hover);
 }
 
-.music-create-playlist:hover,
 .playlist-save-button:hover {
     background: var(--color-primary);
     color: var(--color-on-primary);
-}
-
-.music-create-playlist .material-icons {
-    font-size: 1rem;
 }
 
 .music-playlist-edit {
@@ -113,86 +98,15 @@
     font-size: 1rem;
 }
 
-.media-badge--playlist {
-    color: var(--color-primary-hover);
-    border-color: var(--color-primary-alpha-mid);
-    background: var(--color-primary-alpha);
-}
-
-.playlist-card .book-cover-placeholder .material-icons {
-    color: var(--color-primary);
-    font-size: 2.2rem;
-}
-
-.playlist-card-delete {
-    position: absolute;
-    right: 0.35rem;
-    bottom: 0.35rem;
-    z-index: 2;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 2rem;
-    height: 2rem;
-    border: 1px solid var(--color-border-light);
-    border-radius: 50%;
-    background: var(--color-cover-scrim-strong);
-    color: var(--color-text-faint);
-    cursor: pointer;
-    opacity: 0;
-    transition: color 0.18s ease, background 0.18s ease, opacity 0.18s ease;
-}
-
-.playlist-card-edit {
-    position: absolute;
-    right: 0.35rem;
-    top: 0.35rem;
-    z-index: 3;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 2rem;
-    height: 2rem;
-    border: 1px solid var(--color-border-light);
-    border-radius: 50%;
-    background: var(--color-cover-scrim-strong);
-    color: var(--color-text-faint);
-    cursor: pointer;
-    opacity: 0;
-    transition: color 0.18s ease, background 0.18s ease, opacity 0.18s ease;
-}
-
-.playlist-card-edit:hover {
-    background: var(--color-primary);
-    color: var(--color-on-primary);
-}
-
-.playlist-card:hover .playlist-card-delete,
-.playlist-card:focus-within .playlist-card-delete,
-.playlist-card:hover .playlist-card-edit,
-.playlist-card:focus-within .playlist-card-edit {
-    opacity: 1;
-}
-
-.playlist-card-delete:hover {
-    background: var(--color-danger);
-    color: var(--color-on-primary);
-}
-
-.playlist-card-edit .material-icons,
-.playlist-card-delete .material-icons {
-    font-size: 1rem;
-}
-
 .playlist-modal {
     position: fixed;
     inset: 0;
-    z-index: 1100;
+    z-index: var(--z-modal);
     display: flex;
     align-items: center;
     justify-content: center;
     padding: 1rem;
-    background: var(--color-scrim-strong);
+    background: var(--color-overlay);
 }
 
 .playlist-modal[hidden] {
@@ -205,7 +119,7 @@
     overflow: hidden;
     border: 1px solid var(--color-border-light);
     border-top: 0.1875rem solid var(--color-primary);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-xl);
     background: var(--color-bg-surface);
     box-shadow: var(--shadow-modal);
 }
@@ -228,7 +142,7 @@
     border: 0;
     padding: 0;
     font-family: var(--font-serif);
-    font-size: 1.2rem;
+    font-size: var(--font-size-lg);
 }
 
 .playlist-dialog-close {
@@ -263,7 +177,7 @@
     flex-direction: column;
     gap: 0.35rem;
     color: var(--color-text-secondary);
-    font-size: 0.72rem;
+    font-size: var(--font-size-xs);
     font-weight: 700;
     letter-spacing: 0.1em;
     text-transform: uppercase;
@@ -290,59 +204,9 @@
     resize: vertical;
 }
 
-.playlist-track-picker {
-    display: flex;
-    max-height: 18rem;
-    flex-direction: column;
-    gap: 0.85rem;
-    overflow-y: auto;
-    padding: 0.7rem;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-    background: var(--color-tint-hover);
-}
-
-.playlist-track-group {
-    display: flex;
-    flex-direction: column;
-    gap: 0.2rem;
-}
-
-.playlist-track-group-title {
-    margin-bottom: 0.2rem;
-    color: var(--color-primary-hover);
-    font-size: 0.78rem;
-}
-
-.playlist-track-option {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.3rem 0.35rem;
-    border-radius: var(--radius-sm);
-    color: var(--color-text-faint);
-    cursor: pointer;
-    font-size: 0.78rem;
-    font-weight: 400;
-}
-
-.playlist-track-option:hover {
-    background: var(--color-tint-soft);
-}
-
-.playlist-track-option input {
-    accent-color: var(--color-primary);
-}
-
-.playlist-track-option small {
-    margin-left: auto;
-    color: var(--color-text-dim);
-}
-
-.playlist-empty-tracks,
 .playlist-form-status {
     color: var(--color-text-dim);
-    font-size: 0.78rem;
+    font-size: var(--font-size-sm);
 }
 
 .playlist-form-status:empty {
@@ -382,7 +246,7 @@
     display: block;
     margin-bottom: 0.25rem;
     color: var(--color-primary);
-    font-size: 0.62rem;
+    font-size: var(--font-size-xs);
     font-weight: 800;
     letter-spacing: 0.16em;
 }
@@ -391,7 +255,7 @@
 .playlist-picker-empty {
     margin: 0;
     color: var(--color-text-dim);
-    font-size: 0.78rem;
+    font-size: var(--font-size-sm);
 }
 
 .playlist-picker-options {
@@ -455,13 +319,13 @@
 }
 
 .playlist-picker-copy strong {
-    font-size: 0.82rem;
+    font-size: var(--font-size-sm);
     font-weight: 700;
 }
 
 .playlist-picker-copy small {
     color: var(--color-text-dim);
-    font-size: 0.7rem;
+    font-size: var(--font-size-xs);
 }
 
 .playlist-picker-option > .material-icons {
@@ -480,7 +344,7 @@
 
 .playlist-picker-new-title {
     color: var(--color-text-secondary);
-    font-size: 0.82rem;
+    font-size: var(--font-size-sm);
     font-weight: 700;
 }
 
@@ -500,19 +364,8 @@
     color: var(--color-text-primary);
 }
 
-.playlist-delete-button {
-    border-color: var(--color-danger);
-    background: var(--color-danger-alpha);
-    color: var(--color-danger-hover);
-}
-
-.playlist-delete-button:hover {
-    background: var(--color-danger);
-    color: var(--color-on-primary);
-}
-
 .playlist-editor-modal {
-    z-index: 1200;
+    z-index: var(--z-modal-top);
 }
 
 .playlist-editor-dialog {
@@ -555,13 +408,13 @@
 
 .playlist-editor-order-heading strong {
     color: var(--color-text-primary);
-    font-size: 0.9rem;
+    font-size: var(--font-size-md);
 }
 
 .playlist-editor-order-heading small,
 .playlist-editor-order-heading > span {
     color: var(--color-text-dim);
-    font-size: 0.72rem;
+    font-size: var(--font-size-xs);
 }
 
 .playlist-editor-entries {
@@ -602,13 +455,13 @@
 
 .playlist-editor-cd-copy strong {
     color: var(--color-primary-hover);
-    font-size: 0.8rem;
+    font-size: var(--font-size-sm);
 }
 
 .playlist-editor-cd-copy small,
 .playlist-editor-track-copy small {
     color: var(--color-text-dim);
-    font-size: 0.7rem;
+    font-size: var(--font-size-xs);
 }
 
 .playlist-editor-cd-actions,
@@ -676,7 +529,7 @@
 .playlist-editor-track-number {
     width: 1.7rem;
     color: var(--color-text-dim);
-    font-size: 0.72rem;
+    font-size: var(--font-size-xs);
     text-align: center;
 }
 
@@ -687,7 +540,7 @@
 
 .playlist-editor-track-copy strong {
     color: var(--color-text-faint);
-    font-size: 0.8rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
 }
 
@@ -700,7 +553,7 @@
 .playlist-editor-empty {
     padding: 1.5rem 0.75rem;
     color: var(--color-text-dim);
-    font-size: 0.8rem;
+    font-size: var(--font-size-sm);
     text-align: center;
 }
 

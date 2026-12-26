@@ -58,7 +58,7 @@
 }
 
 .series-label {
-    font-size: 0.62rem;
+    font-size: var(--font-size-xs);
     font-weight: 700;
     color: var(--color-primary);
     text-transform: uppercase;
@@ -68,7 +68,7 @@
 
 .series-title {
     font-family: var(--font-serif);
-    font-size: 0.95rem;
+    font-size: var(--font-size-base);
     font-weight: 600;
     letter-spacing: 0.02em;
     margin-bottom: 0.3rem;
@@ -79,7 +79,7 @@
 }
 
 .series-count {
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     color: var(--color-text-secondary);
 }
 
@@ -113,7 +113,7 @@
 }
 
 .series-list-name {
-    font-size: 0.9rem;
+    font-size: var(--font-size-md);
     flex: 1;
     cursor: pointer;
     color: var(--color-text-primary);
@@ -130,7 +130,7 @@
 
 .inline-edit-input {
     padding: 0.2rem 0.4rem;
-    font-size: 0.9rem;
+    font-size: var(--font-size-md);
     border: 0.0625rem solid var(--color-accent);
     background: var(--color-bg-input);
     color: var(--color-text-primary);
@@ -151,7 +151,7 @@
     display: inline-flex;
     align-items: center;
     gap: 0.4rem;
-    font-size: 0.82rem;
+    font-size: var(--font-size-sm);
     font-weight: 600;
     letter-spacing: 0.06em;
     padding: 0.5rem 1rem;
@@ -195,7 +195,7 @@
 
 .manage-panel-title {
     font-family: var(--font-serif);
-    font-size: 1.1rem;
+    font-size: var(--font-size-lg);
     font-weight: 600;
     letter-spacing: 0.02em;
     color: var(--color-text-primary);
@@ -206,7 +206,7 @@
 
 .series-empty {
     color: var(--color-muted);
-    font-size: 0.85rem;
+    font-size: var(--font-size-md);
     padding: 1.5rem 0;
     text-align: center;
 }
@@ -258,7 +258,7 @@
 
 .gs-list-name {
     font-family: var(--font-serif);
-    font-size: 0.98rem;
+    font-size: var(--font-size-base);
     font-weight: 600;
     flex: 1;
     cursor: pointer;
@@ -273,7 +273,7 @@
     margin-top: 0.5rem;
     padding: 0.5rem;
     background: var(--color-bg-surface);
-    border-radius: 0.25rem;
+    border-radius: var(--radius-sm);
 }
 
 .gs-item {
@@ -281,7 +281,7 @@
     align-items: center;
     gap: 0.5rem;
     padding: 0.3rem 0;
-    font-size: 0.8rem;
+    font-size: var(--font-size-sm);
 }
 
 .gs-item + .gs-item {
@@ -290,12 +290,12 @@
 }
 
 .gs-item-type {
-    font-size: 0.6rem;
+    font-size: var(--font-size-xs);
     font-weight: 600;
     color: var(--color-accent);
     background: var(--color-bg-input);
     padding: 0.1rem 0.35rem;
-    border-radius: 0.2rem;
+    border-radius: var(--radius-sm);
     flex-shrink: 0;
     letter-spacing: 0.02em;
 }
@@ -317,7 +317,7 @@
     color: var(--color-muted);
     cursor: pointer;
     padding: 0 0.25rem;
-    border-radius: 0.2rem;
+    border-radius: var(--radius-sm);
     line-height: 1;
     transition: color 0.15s, background 0.15s;
 }
@@ -377,7 +377,7 @@
 }
 
 .series-item-name {
-    font-size: 0.9rem;
+    font-size: var(--font-size-md);
     flex: 1;
     color: var(--color-text-primary);
 }
@@ -389,7 +389,7 @@
 }
 
 .borrower-notes {
-    font-size: 0.75rem;
+    font-size: var(--font-size-sm);
     color: var(--color-text-dim);
     margin-left: 0.5rem;
 }

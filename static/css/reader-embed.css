@@ -9,7 +9,7 @@
     right: 0;
     bottom: 0;
     left: 0;
-    z-index: 950;
+    z-index: var(--z-embed);
     background: var(--color-bg-body, #101216);
     display: flex;
     flex-direction: column;
@@ -21,7 +21,7 @@
     top: 1rem;
     align-self: center;
     padding: 0.5rem 1rem;
-    border-radius: 0.5rem;
+    border-radius: var(--radius-lg);
     background: var(--color-bg-body);
     color: var(--color-text-primary);
     z-index: 1;
@@ -56,7 +56,7 @@
 
 .reader-embed-status-message {
     margin: 0;
-    font-size: 0.95rem;
+    font-size: var(--font-size-base);
     line-height: 1.6;
     max-width: 32rem;
 }
