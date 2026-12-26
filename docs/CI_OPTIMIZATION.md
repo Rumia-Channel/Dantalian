@@ -123,13 +123,44 @@ COPY scripts/bibi ./scripts/bibi/
 | `51751195434` | キャッシュ一部利用・cold smoke/arm64 | 20 分 39 秒 | Bibi 17 秒、verify 1 分 59 秒、smoke 13 分 33 秒、arm64 初回 約 5 分 48 秒/6 分 10 秒 |
 | `51754133076` | ドキュメントのみ変更（旧構成はフル実行） | 6 分 19 秒 | Bibi 13 秒、verify 2 分 14 秒、smoke 3 分 10 秒、arm64 約 1 分 50 秒〜2 分 01 秒 |
 
-今回の新構成（job-level path filter・明示 COPY・分割）の実測 run と、目標値（docs/sample 1 分以内、通常キャッシュ 3〜5 分、cold OCI 10〜15 分）への到達状況は push 後に追記します。ランナー待機・キャッシュ状況で変動し、目標値は保証値ではありません。
+### 新構成の実測（2026-12-26）
+
+一時的な検証用ブランチ／PR（#3 docs-only `8393df2`、#4 Quadlet-only `68292b8`。検証後に PR をクローズしブランチ削除済み）で実際の GitHub Actions を確認:
+
+| シナリオ | run | 実測 | 実行されたジョブ |
+| --- | --- | --- | --- |
+| docs-only PR | build `51876522660` | 01:18:41→01:19:17 = **36 秒** | changes, docs, ci-result のみ（Bibi/native/audio/worker/processor-image/deploy は skipped） |
+| docs-only PR | oci `51876522580` | 01:18:41→01:19:13 = **32 秒** | changes, docs, ci-result のみ（verify/smoke/publish/Bibi/quadlet は skipped） |
+| docs-only push（open PR あり） | build `51876506777` | **24 秒** | changes, ci-result のみ（dedupe により全アプリ/デプロイ skipped） |
+| Quadlet-only PR | build `51876568686` | 01:19:06→01:19:41 = **35 秒** | changes, quadlet, docs, ci-result のみ |
+| Quadlet-only PR | oci `51876568670` | 01:19:06→01:19:58 = **52 秒** | changes, quadlet, docs, ci-result のみ（イメージ/publish は skipped） |
+
+- docs-only / Quadlet-only の目標 **1 分以内**は、PR 実行で到達（32〜52 秒）。
+- 新規 feature ブランチの初回 push は分類器の仕様で full（検証用初回 push はキャンセル）。同じブランチの 2 回目 docs-only push（`51876829001`）では changes が成功し、docs 以外の全ビルド・デプロイが skipped になることを確認（ランナーキュー待ちのため実行時間は参考外）。
+- 既存ブランチの 2 回目以降の push は before..after の差分で判定される。初回 push や不明ケースは安全側の full。
+
+### フル CI の実測（2026-12-26、develop push `1b70682`）
+
+キャッシュが一部 cold の状態（Cargo.lock の opus-rs 移行・明示 COPY 反映後の初回）で、両ワークフローとも **成功**しました。
+
+| ワークフロー | run | 全体 | 主な内訳 |
+| --- | --- | --- | --- |
+| build | `51876173385` | 01:15:33→01:33:23 = **17 分 50 秒** | Bibi 7 分 04 秒（v2 キャッシュ cold）、audio 3 分 46 秒、processor-image 23 秒、native 6 分 22 秒、worker 8 分 22 秒、Deploy develop 1 分 45 秒（成功）、staging/production skipped、ci-result 成功 |
+| oci | `51876173516` | 01:15:33→01:36:53 = **21 分 20 秒** | changes 6 秒、verify-frontend 12 秒、verify-rust 4 分 40 秒（opus 移行を含む Linux テスト成功）、Bibi 6 分 35 秒、smoke-processor 5 分 54 秒、smoke-server 7 分 45 秒、processor publish amd64 1 分 15 秒 / arm64 5 分 55 秒 / manifest 18 秒、server publish amd64 1 分 06 秒 / arm64 5 分 55 秒 / manifest 22 秒、ci-result 成功 |
+
+- 初回 cold OCI は目標 10〜15 分に対し **21 分 20 秒**で未達。Bibi v2 キャッシュが新規 cold（旧 key から変更）だったことに加え、opus-rs の依存追加・Cargo.lock 変更・明示 COPY で依存キャッシュ層が cold になり、smoke-server（7 分 45 秒）の後に server arm64（5 分 55 秒）が直列で走ったことが要因です。
+- 既存の初回基準 run `51751195434`（20 分 39 秒、Bibi/Rust はキャッシュヒット）と比べると、Bibi が cold の分を含みながら同程度で完了しました。
+- 明示 COPY でも **native / worker / processor-image / smoke-server / 両イメージの publish がすべて成功**し、ビルド入力の不足はありませんでした。
+- Deploy develop は通常の開発向けデプロイとして成功し、staging/production は skipped、OCI の publish は push イベント時のみ実行されました。
+
+目標値（docs/sample 1 分以内、通常キャッシュ 3〜5 分、cold OCI 10〜15 分）はランナー待機・キャッシュ状況で変動し、保証値ではありません。通常キャッシュの warm full 検証は workflow_dispatch で追試します。
 
 ## 5. 検証・未検証
 
 - ローカルで実行済み: `test_change_scope.py` 35 tests、`test_ci_workflows.py` 19 tests、`test_check_docs_links.py` 4 tests、`test_update_opus_rs.py` 7 tests、`check_docs_links.py`、`test_quadlet_examples.sh --static`、`smoke_oci.sh` bash -n、全 workflow YAML parse、Rust audio codec 18 tests・native lib 223 tests・processor 21 tests、wasm32 check。
-- GitHub Actions 実機（初回の新 workflow run）、Docker build（明示 COPY）、Cloudflare deploy、Linux arm64/rootless Podman 実行は push 後に確認が必要です。
-- ローカルには Docker エンジンが無く、Cloudflare の本番・staging デプロイは未実行です。
+- GitHub Actions 実機: run `51876173385`（build）と `51876173516`（oci）が成功。明示 COPY での Docker build、smoke-server/smoke-processor、arm64/amd64 の native publish、multi-arch manifest を確認済みです。
+- Deploy develop（開発環境）は run `51876173385` で成功しましたが、staging/production デプロイ・本番タグリリースは実行していません。
+- ローカルには Docker エンジンがないため、ローカル Docker build・rootless Podman／Quadlet 実行・本番 Cloudflare 環境は未検証です。
 
 ## 6. Required Checks / ブランチ保護
 

@@ -98,11 +98,12 @@ target/release/examples/opus_bench --input fixture.flac --extension flac \
 - PR: base `develop`、既存の open PR（同一 head/base）があれば更新して再利用し、重複作成しません。既存 PR の Cargo.lock が既に上流 SHA を指す場合は no-op。更新前後の版・SHA・上流 compare URL（`https://github.com/restsend/opus-rs/compare/<old>...<new>`）を本文に記載。
 - 検証の実行: GitHub の `GITHUB_TOKEN` で作成/更新した PR は再帰防止のため通常の `pull_request` Workflow が起動しません。PAT 等の `OPUS_UPDATE_TOKEN`（contents/pull-requests 書き込み）をリポジトリ secret に設定した場合はそのトークンで PR を作成し、通常の PR CI が起動します。未設定時は `GITHUB_TOKEN` で PR 作成後、`workflow_dispatch`（`GITHUB_TOKEN` でも Workflow を起動できる例外）で `build.yml` と `oci.yml` を明示的に実行します。どちらも更新ブランチ（`--locked`）に対する検証で、push イベント時以外は publish/deploy しません。
 - 自動マージ・自動リリース・タグ作成は行いません。通常 CI と本番ビルドの `--locked` は維持されます。
-- 注意: schedule を実際に発火させるにはこの Workflow ファイルが master に存在する必要があります。本タスクでは本番デプロイを起こさないよう master への反映は運用手順に委ねます（またはリリース時の develop→master マージで取り込みます）。workflow_dispatch による dry-run 検証は develop 上のファイルでも実行できます。
+- 2026-12-26 の適用: schedule／workflow_dispatch の仕様に合わせ、default branch **master** に本 Workflow ファイルのみを追加しました（commit `952f316`、`[skip ci]` 付き）。master push による既存の staging デプロイ・stable publish は起動していません。更新ロジックとテストは develop にあり、Workflow は実行時に develop を checkout します。master はリリースマージ・タグ以外で本コミット分だけ進んでいますが、本番リリース・タグ作成は行っていません。
+- dry-run 検証: `workflow_dispatch`（run `51876358755`、develop）で、上流 main と Cargo.lock が同一のため「No update needed」となり、ブランチ・PR・検証 run を作成せず正常終了することを GitHub Actions 上で確認しました。
 
 ## 5. 未検証・残課題
 
 - 実際の上流更新（SHA 差分あり）での PR 作成・再利用・PAT/fallback dispatch の E2E は、上流 main が進んだ時点またはモックリポジトリでのみ再現可能です。ローカルではヘルパーの単体テスト 7 件と `detect` CLI（実上流）を確認済みです。
 - 本物の Wasabi データ・既存本番変換ジョブでの長大音声の回帰は未実施（ローカルは合成音・ffmpeg 相互運用・単体テスト）。既存の変換済みファイルを再変換する処理はありません。
 - 速度・peak working set は上記の単一 Windows 環境での測定であり、Linux CI/arm64/wasm 実時間・サーバー常駐時の値ではありません。
-- Linux/WASM CI の結果は push 後に確認します。master への Workflow 反映は上記のとおり運用判断です。
+- Linux/WASM CI: push 後の run `51876173516`（verify-rust 4 分 40 秒、`cargo test --locked --features native` と wasm32 audio-codec check を含む）および run `51876173385`（native 6 分 22 秒、worker 8 分 22 秒、audio 3 分 46 秒、Deploy develop 1 分 45 秒）がすべて成功しました。workflow_dispatch の dry-run（run `51876358755`）も成功済みで、master への Workflow 反映は完了しています。

@@ -2,7 +2,7 @@
 
 Server プロファイル向けの 2 つの OCI イメージ（サーバー本体と Audio Processor）のビルド、配布、デプロイ、更新、切り戻しをまとめます。Cloudflare Worker のデプロイは従来どおり [DEPLOYMENT_CHECKLIST.md](DEPLOYMENT_CHECKLIST.md) の手順です（本書は置き換えません）。
 
-> イメージ名・タグ・ビルド定義はリポジトリ内の実ファイル（[`Dockerfile`](../Dockerfile)、[`container/Dockerfile`](../container/Dockerfile)、[`.github/workflows/oci.yml`](../.github/workflows/oci.yml)）と照合済みです。GitHub Actions（run `51751195434`、`f78d1e5`）でビルド・スモーク・両イメージの amd64/arm64 マニフェストの GHCR push 成功を確認済みです。一方、利用者環境での pull と実機起動（rootless Podman／Quadlet デプロイ）は **未検証** です（§8）。
+> イメージ名・タグ・ビルド定義はリポジトリ内の実ファイル（[`Dockerfile`](../Dockerfile)、[`container/Dockerfile`](../container/Dockerfile)、[`.github/workflows/oci.yml`](../.github/workflows/oci.yml)）と照合済みです。GitHub Actions（run `51876173516`、`1b70682`、変更範囲フィルタ・明示 COPY 適用後）でビルド・スモーク・両イメージの amd64/arm64 マニフェストの GHCR push 成功を確認済みです。一方、利用者環境での pull と実機起動（rootless Podman／Quadlet デプロイ）は **未検証** です（§8）。
 
 ---
 
@@ -268,10 +268,10 @@ podman auto-update --dry-run dantalian dantalian-audio-processor
 | 項目 | 状態 | 根拠 |
 | --- | --- | --- |
 | 両イメージの Dockerfile（マルチステージ・非 root・ヘルスチェック・`linux/amd64`+`arm64` 対応） | 実在 | [`Dockerfile`](../Dockerfile)、[`container/Dockerfile`](../container/Dockerfile) |
-| GHCR ワークフロー（verify→smoke→publish-build→publish-manifest、ネイティブ amd64/arm64、GHA キャッシュ、タグ規則） | 実在 | [`.github/workflows/oci.yml`](../.github/workflows/oci.yml) |
+| GHCR ワークフロー（changes→bibi/verify-frontend/verify-rust→smoke-server/smoke-processor→publish-server/publish-processor→manifest、ネイティブ amd64/arm64、GHA キャッシュ、タグ規則） | 実在・CI 成功（run `51876173516`、`1b70682`） | [`.github/workflows/oci.yml`](../.github/workflows/oci.yml)、[CI_OPTIMIZATION.md](CI_OPTIMIZATION.md) |
 | Quadlet 汎用サンプル（両ユニット、network、3つの volume、サーバー／Processor 分離 env 例、README） | 実在・静的検証済み | [`deploy/examples/quadlet/`](../deploy/examples/quadlet)。`scripts/check_quadlet_examples.py` が構造・秘密分離・固定制限なし・所有権を検証します。実機起動は §8 の未検証扱いです |
-| スモークスクリプトの存在と確認項目 | 実在・CI 成功（run `51751195434`） | [`scripts/smoke_oci.sh`](../scripts/smoke_oci.sh)。Docker 上でイメージ内 uid/gid 10001 のディレクトリ所有権、`/work` 新規 named volume の所有権・書き込み、起動・プローブ・`--healthcheck` を確認済み。rootless Podman 実機での同じ確認は未実施です |
-| GHCR への実際の push（CI） | CI 成功（run `51751195434`） | `publish-build`（ネイティブ amd64/arm64）と `publish-manifest` が成功し、両イメージのマルチアーキ index を GHCR へ push しました |
+| スモークスクリプトの存在と確認項目 | 実在・CI 成功（run `51876173516`） | [`scripts/smoke_oci.sh`](../scripts/smoke_oci.sh)。`SMOKE_ONLY=server|processor` 分割後も Docker 上でイメージ内 uid/gid 10001 のディレクトリ所有権、`/work` 新規 named volume の所有権・書き込み、起動・プローブ・`--healthcheck` を確認済み。rootless Podman 実機での同じ確認は未実施です |
+| GHCR への実際の push（CI） | CI 成功（run `51876173516`、push イベントのみ） | `publish-server` / `publish-processor`（ネイティブ amd64/arm64）と各 `publish-manifest-*` が成功し、両イメージのマルチアーキ index を GHCR へ push しました。PR・workflow_dispatch では push されません |
 | GHCR からの pull・digest 固定での起動・Quadlet での実機デプロイ | 未検証（実機確認が必要） | この開発環境（Windows）では rootless Podman／Quadlet／systemd の実行時テストは実行できないため、静的検証（`scripts/test_quadlet_examples.sh`、Windows では `python scripts/check_quadlet_examples.py`）と実機確認に分離しています。利用者環境（Linux＋rootless Podman）での pull／起動／復旧確認が必要です |
 | Processor のディスク上の `/work` ワークスペースと容量事前チェック | 実装済み・単体テスト済み（実機の大容量ジョブは未検証） | [AUDIO_PROCESSOR.md](AUDIO_PROCESSOR.md) §4.1・§5。`src/bin/audio_processor.rs` の単体テストで容量式・ディスク圧迫バックオフ・ロック保護・`*_FILE` 解決を確認。実機の大容量入力・実ディスク満杯・Podman 上での掃除は未検証 |
 | Processor の実変換 E2E（ONCE モード含む） | 未検証（実機確認が必要） | スモークは `--healthcheck` とクリーン失敗まで。[AUDIO_PROCESSOR.md](AUDIO_PROCESSOR.md) §8 |
