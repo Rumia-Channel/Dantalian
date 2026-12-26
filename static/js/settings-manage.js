@@ -295,7 +295,6 @@ async function renderSettingsForm() {
                 <label class="settings-form-label-inline">定時バックアップ時刻</label>
                 <div class="settings-form-group">
                     <input type="time" id="s-schedule-time" value="${escapeAttr(scheduleTime)}" class="form-input" style="width:auto"${workerDisabledAttr}>
-                    <span class="settings-label">at</span>
                     <select id="s-schedule-tz" class="form-input" style="width:auto"${workerDisabledAttr}>${tzOptionsHtml}</select>
                 </div>
             </div>
@@ -338,7 +337,6 @@ async function renderSettingsForm() {
                 <label class="settings-form-label-inline">定時同期時刻</label>
                 <div class="settings-form-group">
                     <input type="time" id="s-media-sync-schedule-time" value="${escapeAttr(msScheduleTime)}" class="form-input" style="width:auto"${workerDisabledAttr}>
-                    <span class="settings-label">at</span>
                     <select id="s-media-sync-schedule-tz" class="form-input" style="width:auto"${workerDisabledAttr}>${msTzOptionsHtml}</select>
                 </div>
             </div>
@@ -349,6 +347,8 @@ async function renderSettingsForm() {
                 </p>
             </div>
 
+            <details class="settings-help settings-override-details"${["media_sync.s3_endpoint","media_sync.s3_region","media_sync.s3_bucket","media_sync.s3_access_key","media_sync.s3_secret_key","media_sync.s3_prefix"].some((k) => (settings[k] || "").trim()) ? " open" : ""}>
+                <summary>S3 設定を個別に上書き（省略時はバックアップの S3 設定を使用）</summary>
             <div class="settings-form-row">
                 <label class="settings-form-label-inline" for="s-media-sync-s3-endpoint">エンドポイント</label>
                 <input type="url" id="s-media-sync-s3-endpoint" value="${escapeAttr(getValue(settings, "media_sync.s3_endpoint", ""))}" class="form-input" placeholder="https://s3.example.com (未入力ならバックアップの S3 設定を使用)"${workerDisabledAttr}>
@@ -373,6 +373,7 @@ async function renderSettingsForm() {
                 <label class="settings-form-label-inline" for="s-media-sync-s3-prefix">プレフィックス</label>
                 <input type="text" id="s-media-sync-s3-prefix" value="${escapeAttr(getValue(settings, "media_sync.s3_prefix", ""))}" class="form-input" placeholder="dantalian (未入力ならバックアップの S3 設定を使用)"${workerDisabledAttr}>
             </div>
+            </details>
 
             <div class="settings-form-row">
                 <button class="btn btn-ghost" type="button" onclick="runMediaSyncNow()"${workerDisabledAttr}>今すぐ同期</button>

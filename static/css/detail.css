@@ -170,6 +170,22 @@
     border-radius: var(--radius-lg);
 }
 
+/* シリーズ/巻/大シリーズは1行にまとめ、未設定時の縦の空白を圧縮する */
+.detail-series-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem 1rem;
+    align-items: flex-end;
+}
+
+.detail-series-field {
+    min-width: 0;
+}
+
+.detail-series-field--grow {
+    flex: 1 1 11rem;
+}
+
 .detail-series-assign label {
     font-size: var(--font-size-md);
     color: var(--color-text-secondary);

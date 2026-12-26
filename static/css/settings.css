@@ -3,10 +3,10 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: flex-end;
-    gap: 0.5rem 1rem;
+    gap: 0.4rem 0.75rem;
     flex: 1 0 100%;
-    padding: 0.6rem 0;
-    margin-bottom: 1rem;
+    padding: 0.45rem 0;
+    margin-bottom: 0.75rem;
     font-size: var(--font-size-sm);
     border-bottom: 0.0625rem solid var(--color-border);
 }
@@ -147,18 +147,18 @@
     margin-bottom: 0;
 }
 
-/* ラベル+入力の行は入力を残り幅いっぱいに広げる */
-.settings-form-row > .form-input,
-.settings-form-row > input:not([type="checkbox"]):not([type="radio"]),
-.settings-form-row > select {
+/* ラベル+入力の行は入力を残り幅いっぱいに広げる。
+   幅指定 (style="width:…") があるものは flex を効かせずその幅に従わせる。
+   かつて上書き側の詳細度が負けて全入力が伸びていたため、
+   拡張側を :not([style]) 条件つきにして戦争を無くす。 */
+.settings-form-row > .form-input:not([style*="width"]),
+.settings-form-row > input:not([type="checkbox"]):not([type="radio"]):not([style*="width"]),
+.settings-form-row > select:not([style*="width"]) {
     flex: 1;
     min-width: 0;
 }
 
-.settings-form-row > input[type="time"],
-.settings-form-row > .form-input[style*="width"],
-.settings-form-row > input[style*="width"],
-.settings-form-row > select[style*="width"] {
+.settings-form-row > input[type="time"] {
     flex: 0 0 auto;
 }
 
@@ -169,8 +169,8 @@
     flex-shrink: 0;
 }
 .settings-form-section {
-    padding: 1rem 0;
-    margin-bottom: 1rem;
+    padding: 0.75rem 0;
+    margin-bottom: 0.75rem;
     border-bottom: 0.0625rem solid var(--color-border);
 }
 

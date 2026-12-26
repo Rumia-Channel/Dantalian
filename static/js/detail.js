@@ -380,17 +380,19 @@ function renderDetail(book, copies, currentSeries, currentGrandSeries, tracks) {
                 ? `<a href="${escapeAttr(safeUrl(book.ndl_url))}" target="_blank" rel="noopener" class="detail-ndl-link">国立国会図書館で見る</a>`
                 : ""
         }
-        <div class="detail-series-assign">
-            <label>シリーズ</label>
-            <div id="detail-series-select-container"></div>
-        </div>
-        <div class="detail-series-assign">
-            <label>巻</label>
-            <input type="number" id="detail-series-number" class="form-input" style="max-width:6rem;" min="1" value="${book.series_number != null ? book.series_number : ''}" placeholder="—" onchange="updateSeriesNumber(${book.id}, this.value)">
-        </div>
-        <div class="detail-series-assign">
-            <label>大シリーズ</label>
-            <div id="detail-grand-series-select-container"></div>
+        <div class="detail-series-assign detail-series-row">
+            <div class="detail-series-field detail-series-field--grow">
+                <label>シリーズ</label>
+                <div id="detail-series-select-container"></div>
+            </div>
+            <div class="detail-series-field">
+                <label>巻</label>
+                <input type="number" id="detail-series-number" class="form-input" style="max-width:6rem;" min="1" value="${book.series_number != null ? book.series_number : ''}" placeholder="—" onchange="updateSeriesNumber(${book.id}, this.value)">
+            </div>
+            <div class="detail-series-field detail-series-field--grow">
+                <label>大シリーズ</label>
+                <div id="detail-grand-series-select-container"></div>
+            </div>
         </div>
         <div class="detail-actions">
             <a href="/edit/?mode=book&book=${book.id}" class="btn btn-sm btn-outline-accent">編集</a>
@@ -611,17 +613,19 @@ function renderCdDetail(cd, currentSeries, tracks) {
             </div>
         </div>
         ${tracksHtml}
-        <div class="detail-series-assign">
-            <label>シリーズ</label>
-            <div id="cd-detail-series-select-container"></div>
-        </div>
-        <div class="detail-series-assign">
-            <label>巻</label>
-            <input type="number" id="cd-detail-series-number" class="form-input" style="max-width:6rem;" min="1" value="${cd.series_number != null ? cd.series_number : ''}" placeholder="—" onchange="updateCdSeriesNumber(${cd.originalId}, this.value)">
-        </div>
-        <div class="detail-series-assign">
-            <label>大シリーズ</label>
-            <div id="cd-detail-grand-series-select-container"></div>
+        <div class="detail-series-assign detail-series-row">
+            <div class="detail-series-field detail-series-field--grow">
+                <label>シリーズ</label>
+                <div id="cd-detail-series-select-container"></div>
+            </div>
+            <div class="detail-series-field">
+                <label>巻</label>
+                <input type="number" id="cd-detail-series-number" class="form-input" style="max-width:6rem;" min="1" value="${cd.series_number != null ? cd.series_number : ''}" placeholder="—" onchange="updateCdSeriesNumber(${cd.originalId}, this.value)">
+            </div>
+            <div class="detail-series-field detail-series-field--grow">
+                <label>大シリーズ</label>
+                <div id="cd-detail-grand-series-select-container"></div>
+            </div>
         </div>
         <div class="detail-actions">
             <button class="btn btn-sm btn-primary"${detailAlbumUnavailable(cd) ? ' disabled title="オフラインのため再生できません（キャッシュ未保存）"' : ''} onclick="openCdPlayer(${cd.originalId})">
