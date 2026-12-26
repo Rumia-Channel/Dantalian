@@ -69,9 +69,12 @@
     align-items: start;
 }
 
-/* アーティスト別表示: グループは全幅、内部はアルバムと同じ密度 */
+/* アーティスト別表示: グループは全幅、内部はアルバムと同じ密度。
+   row-gap (1.5rem) と平置き用 margin (2.5rem) の二重計上 (64px) を避け、
+   カード行と区別がつく 1rem だけ残す */
 .music-grid .author-group {
     grid-column: 1 / -1;
+    margin-bottom: 1rem;
 }
 
 .music-page .author-group-grid {

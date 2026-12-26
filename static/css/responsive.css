@@ -318,20 +318,23 @@
     }
 }
 
+/* スマホ幅でカードが潰れないよう段違いにする。
+   かつて md=5.5rem (88px) で3列116pxの読めないカードになっていた。
+   md=2列 / sm=3列 / lg=1列が 390px 幅の目安。 */
 html[data-compact="true"] {
-    --card-min-w: 5.5rem;
+    --card-min-w: 9rem;
     --card-max-w: 1fr;
     --music-card-min-w: 8.5rem;
     --music-card-max-w: 1fr;
 }
 
 html[data-compact="true"][data-card-size="lg"] {
-    --card-min-w: 8.5rem;
-    --music-card-min-w: 9rem;
+    --card-min-w: 12rem;
+    --music-card-min-w: 11rem;
 }
 
 html[data-compact="true"][data-card-size="sm"] {
-    --card-min-w: 3.5rem;
+    --card-min-w: 5.5rem;
     --card-max-w: 1fr;
     --music-card-min-w: 4.5rem;
     --music-card-max-w: 1fr;
@@ -353,6 +356,19 @@ html[data-compact="true"] #book-grid,
 html[data-compact="true"] .author-group-grid,
 html[data-compact="true"] .book-grid-author {
     gap: 0.75rem;
+}
+
+/* 長いラベルのセグメントボタン (音声出力モード等) はスマホ幅に収まらない。
+   等分で全幅に広げ、必要ならラベルを折り返す */
+html[data-compact="true"] .settings-buttons {
+    width: 100%;
+}
+
+html[data-compact="true"] .settings-buttons .width-btn {
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: normal;
+    line-height: 1.35;
 }
 
 html[data-compact="true"] .settings-bar {

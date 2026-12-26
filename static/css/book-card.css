@@ -249,8 +249,11 @@
     align-items: start;
 }
 
+/* グリッド内では row-gap も効くため、平置き用 margin-bottom (2.5rem) との
+   二重計上 (64px) を避けつつ、カード行とは明確に分かれる 1rem だけ残す */
 .book-grid-author .author-group {
     grid-column: 1 / -1;
+    margin-bottom: 1rem;
 }
 
 #book-grid {
