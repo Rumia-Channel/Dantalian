@@ -11,6 +11,8 @@
 // 対応していない環境 (navigator.mediaSession が無い) ではすべての操作が無害な no-op になる。
 
 const MEDIA_SESSION_POSITION_INTERVAL_MS = 1000;
+// seekbackward / seekforward の seekOffset は省略され得る。その場合は 10 秒を既定値にする。
+const MEDIA_SESSION_DEFAULT_SEEK_OFFSET_SECONDS = 10;
 
 // 拡張子から artwork の MIME タイプを決める。不明な形式はブラウザ側の推測に任せる。
 const MEDIA_SESSION_ARTWORK_TYPES = {
@@ -231,8 +233,10 @@ class MediaSessionController {
     }
 
     _seekByOffset(details, action) {
-        if (!details || typeof details !== "object") return;
-        const offset = mediaSessionFiniteNumber(details.seekOffset);
+        const rawOffset = details && typeof details === "object" ? details.seekOffset : undefined;
+        const offset = rawOffset === undefined || rawOffset === null
+            ? MEDIA_SESSION_DEFAULT_SEEK_OFFSET_SECONDS
+            : mediaSessionFiniteNumber(rawOffset);
         if (offset === null || offset < 0) return;
         const delta = action === "seekforward" ? offset : -offset;
         this._seekTo(this._position() + delta);
@@ -355,7 +359,9 @@ class MediaSessionController {
         return [artwork];
     }
 
-    _updateMetadata(force = false) {
+    // 同じ内容のメタデータは再生成も再代入もしない。状態遷移のたびに新しい MediaMetadata を
+    // 代入すると、ロック画面や通知のコントロールがリセットされることがある。
+    _updateMetadata() {
         const session = this._mediaSession();
         if (!session) return false;
         const track = typeof this.engine.current === "function" ? this.engine.current() : null;
@@ -374,7 +380,7 @@ class MediaSessionController {
         }
         const artwork = this._artwork(description.coverUrl);
         const key = JSON.stringify([description.title, description.artist, description.album, artwork]);
-        if (!force && key === this._metadataKey) return false;
+        if (key === this._metadataKey) return false;
         const MetadataClass = typeof MediaMetadata === "function" ? MediaMetadata : null;
         if (!MetadataClass) return false;
         try {
@@ -460,7 +466,7 @@ class MediaSessionController {
     _onTrackChange(track) {
         // duration / time が届く前でも位置状態は長さ 0 として安全に弾かれる。
         this._lastPositionAt = 0;
-        this._updateMetadata(true);
+        this._updateMetadata();
         this._updatePlaybackState();
         this._updatePositionState(true);
     }
@@ -499,7 +505,7 @@ class MediaSessionController {
     // 現在のエンジン状態を Media Session へ即時反映する。購読の再設定は行わない。
     sync() {
         if (this._disposed) return;
-        this._updateMetadata(true);
+        this._updateMetadata();
         this._updatePlaybackState();
         this._updatePositionState(true);
     }

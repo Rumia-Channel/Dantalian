@@ -75,8 +75,12 @@ async function createPage({
   const attempted = [];
   const positionCalls = [];
   const diagnostics = [];
+  const metadataConstructions = [];
+  const metadataAssignments = [];
+  let metadataValue = null;
   const session = {
-    metadata: null,
+    get metadata() { return metadataValue; },
+    set metadata(value) { metadataAssignments.push(value); metadataValue = value; },
     playbackState: "none",
     setActionHandler(action, handler) {
       // Like the browser: clearing (null) always works, unsupported actions throw (handler not stored),
@@ -96,7 +100,10 @@ async function createPage({
   if (withMediaSession) navigatorStub.mediaSession = session;
 
   class MediaMetadataStub {
-    constructor(init) { Object.assign(this, init); }
+    constructor(init) {
+      metadataConstructions.push(this);
+      Object.assign(this, init);
+    }
   }
 
   const sandbox = vm.createContext({
@@ -131,6 +138,7 @@ async function createPage({
   const artifacts = (metadata) => JSON.parse(JSON.stringify(metadata && metadata.artwork));
   return {
     sandbox, call, setup, session, handlerCalls, attempted, positionCalls, diagnostics, handlerFor, clearedActions, artifacts,
+    metadataConstructions, metadataAssignments,
   };
 }
 
@@ -197,6 +205,28 @@ test("seekto clamps to the duration and ignores invalid details", async () => {
   assert.deepEqual(engine.calls, [["setPosition", 200]], "seekTime Infinity/NaN and negative offsets are ignored");
 });
 
+test("seekforward/seekbackward use a 10 second fallback only when seekOffset is omitted", async () => {
+  const page = await createPage();
+  const { engine } = page.setup({ duration: 300, position: 50 });
+  page.handlerFor("seekforward")();
+  page.handlerFor("seekbackward")();
+  page.handlerFor("seekforward")({});
+  page.handlerFor("seekbackward")({ seekOffset: undefined });
+  page.handlerFor("seekforward")({ seekOffset: null });
+  page.handlerFor("seekbackward")(null);
+  assert.deepEqual(engine.calls, [
+    ["setPosition", 60], ["setPosition", 50],
+    ["setPosition", 60], ["setPosition", 50],
+    ["setPosition", 60], ["setPosition", 50],
+  ]);
+
+  engine.state.position = 295;
+  page.handlerFor("seekforward")();
+  engine.state.position = 4;
+  page.handlerFor("seekbackward")();
+  assert.deepEqual(engine.calls.slice(-2), [["setPosition", 300], ["setPosition", 0]]);
+});
+
 test("stop pauses and rewinds when the engine has no stop()", async () => {
   const page = await createPage();
   const { engine } = page.setup({ position: 42, duration: 300, playing: true });
@@ -218,6 +248,48 @@ test("trackchange publishes metadata with an absolute URL and inferred MIME type
   engine.state.track = { id: 2, title: "Other" };
   engine.emit("trackchange", { id: 2, title: "Other" });
   assert.equal(page.session.metadata.title, "Other");
+});
+
+test("metadata is reused across state transitions and only recreated when its content changes", async () => {
+  const page = await createPage();
+  const { controller, engine } = page.setup();
+  const initialMetadata = page.session.metadata;
+  const constructed = page.metadataConstructions.length;
+  const assigned = page.metadataAssignments.length;
+  const assertReused = (message) => {
+    assert.equal(page.metadataConstructions.length, constructed, `${message}: no new MediaMetadata`);
+    assert.equal(page.metadataAssignments.length, assigned, `${message}: no metadata reassignment`);
+    assert.equal(page.session.metadata, initialMetadata, `${message}: the original instance stays installed`);
+  };
+
+  engine.state.playing = true;
+  engine.emit("playstate", true);
+  engine.emit("statechange", { state: "playing", previousState: "paused", playRequested: true });
+  engine.emit("statechange", { state: "buffering", previousState: "playing", playRequested: true });
+  controller.sync();
+  engine.emit("trackchange", engine.state.track);
+  assertReused("same track across state transitions");
+
+  engine.state.track = { id: 2, title: "Other" };
+  engine.emit("trackchange", engine.state.track);
+  assert.equal(page.metadataConstructions.length, constructed + 1, "a new track constructs one new metadata object");
+  assert.equal(page.metadataAssignments.length, assigned + 1, "the new metadata is assigned once");
+  assert.notEqual(page.session.metadata, initialMetadata);
+  assert.equal(page.session.metadata.title, "Other");
+
+  const changedMetadata = page.session.metadata;
+  engine.emit("playstate", false);
+  controller.sync();
+  assert.equal(page.metadataConstructions.length, constructed + 1);
+  assert.equal(page.metadataAssignments.length, assigned + 1);
+  assert.equal(page.session.metadata, changedMetadata);
+
+  engine.state.album.cover_url = "/images/other-cover.png";
+  engine.emit("trackchange", engine.state.track);
+  assert.equal(page.metadataConstructions.length, constructed + 2, "changed artwork refreshes metadata");
+  assert.deepEqual(page.artifacts(page.session.metadata), [
+    { src: "https://library.test/images/other-cover.png", type: "image/png" },
+  ]);
 });
 
 test("getArtistName / getCoverUrl overrides and MIME inference per extension", async () => {
@@ -316,16 +388,22 @@ test("time events are throttled but duration and playstate are immediate", async
   assert.equal(offset(), 3, "playstate bypasses throttling");
 });
 
-test("sync() republishes current state without re-registering handlers", async () => {
+test("sync() updates state without recreating metadata or re-registering handlers", async () => {
   const page = await createPage();
   const { controller, engine } = page.setup();
+  const initialMetadata = page.session.metadata;
+  const constructed = page.metadataConstructions.length;
+  const assigned = page.metadataAssignments.length;
   const registrations = page.handlerCalls.length;
-  page.session.metadata = null;
   engine.state.position = 61;
+  engine.state.playing = true;
   controller.sync();
-  assert.equal(page.session.metadata.title, "Song");
+  assert.equal(page.session.metadata, initialMetadata, "the installed metadata instance is kept");
+  assert.equal(page.metadataConstructions.length, constructed, "sync() does not construct MediaMetadata");
+  assert.equal(page.metadataAssignments.length, assigned, "sync() does not reassign metadata");
   assert.equal(page.handlerCalls.length, registrations, "no duplicate registrations");
   assert.equal(page.positionCalls.at(-1).position, 61);
+  assert.equal(page.session.playbackState, "playing");
 });
 
 test("dispose() unsubscribes engine listeners and clears every handler", async () => {
