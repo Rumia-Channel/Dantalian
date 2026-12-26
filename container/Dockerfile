@@ -35,7 +35,18 @@ RUN mkdir -p src/bin \
     && echo 'fn main() {}' > src/bin/dantalian_migrate.rs \
     && echo 'fn main() {}' > src/bin/preprocessor.rs \
     && cargo build --release --locked --features native --bin audio_processor
-COPY . .
+# Explicit source copy (intentionally NOT `COPY . .`): same required inputs
+# as the root Dockerfile -- Cargo manifests, build.rs, about.* and
+# LICENSE/NOTICE/MODULE_LICENSE_FRAUNHOFER, bibi.lock.json, scripts/bibi/,
+# src/, and the full static/ tree (build.rs hashes static mtimes and reads
+# static/vendor/bibi when present). Docs, tests, tools, and worker/ are
+# intentionally excluded so they cannot invalidate the local-crate layer.
+# Prebuilt mode is unaffected: its context is container/dist (see header)
+# and this builder stage is not used in that mode.
+COPY Cargo.toml Cargo.lock build.rs about.toml about.hbs LICENSE NOTICE MODULE_LICENSE_FRAUNHOFER bibi.lock.json ./
+COPY src ./src/
+COPY static ./static/
+COPY scripts/bibi ./scripts/bibi/
 # Touch real entry points so Cargo cannot mistake the cached dummy crate for
 # up-to-date source when context mtimes are older than the cache layer.
 RUN touch build.rs src/lib.rs src/main.rs src/bin/*.rs \

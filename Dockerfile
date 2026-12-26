@@ -37,7 +37,20 @@ RUN mkdir -p src/bin \
     && echo 'fn main() {}' > src/bin/dantalian_migrate.rs \
     && echo 'fn main() {}' > src/bin/preprocessor.rs \
     && cargo build --release --locked --features native --bin dantalian
-COPY . .
+# Explicit source copy (intentionally NOT `COPY . .`): only inputs the
+# release build actually reads, so docs/README/tests/tools/worker/node
+# config changes do not invalidate this layer. Required because:
+#   - Cargo.toml/Cargo.lock/build.rs: manifest, lockfile, build script;
+#   - about.toml/about.hbs/LICENSE/NOTICE/MODULE_LICENSE_FRAUNHOFER:
+#     build.rs rerun-if-changed inputs and license-page generation;
+#   - bibi.lock.json + scripts/bibi/: Bibi pins/preset watched by build.rs;
+#   - src/: crate sources (embeds static/index.html and static/sw.js);
+#   - static/: full tree (build.rs hashes listed asset mtimes and reads
+#     static/vendor/bibi manifests when present; that dir is optional).
+COPY Cargo.toml Cargo.lock build.rs about.toml about.hbs LICENSE NOTICE MODULE_LICENSE_FRAUNHOFER bibi.lock.json ./
+COPY src ./src/
+COPY static ./static/
+COPY scripts/bibi ./scripts/bibi/
 # Docker COPY preserves source mtimes, which may be older than the cached
 # dummy build; touch the real crate entry points so Cargo always rebuilds the
 # local crate (dependencies stay cached).

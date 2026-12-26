@@ -1,6 +1,11 @@
 # Root build context (Dockerfile). static/ must NOT be excluded: build.rs
 # hashes static assets and the server embeds/serves them (see Dockerfile).
 # static/vendor/bibi/ (generated, gitignored) is included when present.
+# The Dockerfiles COPY only explicit build inputs (Cargo.toml/Cargo.lock/
+# build.rs/about.*/LICENSE/NOTICE/MODULE_LICENSE_FRAUNHOFER/bibi.lock.json,
+# src/, static/, scripts/bibi/); the non-build paths below stay excluded.
+# Do NOT exclude static/ (including static/vendor/bibi when present) or
+# scripts/bibi/ -- an ignored COPY source would fail the build.
 target
 **/target
 node_modules
@@ -9,6 +14,12 @@ node_modules
 .tmp
 .github
 deploy
+docs
+tests
+tools
+worker
+package*.json
+wrangler*
 worker/.wrangler
 container/.wrangler
 **/.wrangler
