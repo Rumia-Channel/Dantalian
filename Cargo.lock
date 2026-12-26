@@ -1067,6 +1067,12 @@ version = "0.2.3"
 source = "git+https://github.com/Rumia-Channel/fdk-aac-rust.git?rev=f5d8ed5d0cc69c23777004430da53eb8731cf2d7#f5d8ed5d0cc69c23777004430da53eb8731cf2d7"
 
 [[package]]
+name = "fearless_simd"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f01f72121f35ff82c86494a151be666e9f76c6614e4b30a98db901247630d908"
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2212,8 +2218,11 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "opus-rs"
-version = "0.1.32"
-source = "git+https://github.com/Rumia-Channel/opus-rs.git?rev=a04201ec5fdf4575931be4086737d2ddb33f24aa#a04201ec5fdf4575931be4086737d2ddb33f24aa"
+version = "0.1.42"
+source = "git+https://github.com/restsend/opus-rs.git?branch=main#91f7e8651f6a758b8a2e892b8641b6b2f53a220c"
+dependencies = [
+ "fearless_simd",
+]
 
 [[package]]
 name = "outref"

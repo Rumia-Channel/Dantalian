@@ -1,0 +1,214 @@
+name: update-opus-rs
+
+# Daily upstream tracking for opus-rs (Cargo.toml tracks restsend/opus-rs main;
+# Cargo.lock pins the exact commit). This workflow updates ONLY Cargo.lock via
+# `cargo update -p opus-rs`, opens/reuses a PR against develop, and never
+# merges, releases or deploys anything.
+#
+# GitHub only runs `schedule` workflows from the default branch (master).
+# Keep this file on master; it checks out develop and targets develop so the
+# update branch never contains unreleased master-only work.
+on:
+  schedule:
+    # Once a day (UTC). Offset from the top of the hour to avoid scheduler spikes.
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write # fallback validation dispatch when GITHUB_TOKEN creates the PR
+
+concurrency:
+  group: update-opus-rs
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Check upstream main and update opus-rs lock
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out develop
+        uses: actions/checkout@v5
+        with:
+          ref: develop
+          fetch-depth: 0
+          persist-credentials: true
+          token: ${{ secrets.OPUS_UPDATE_TOKEN || github.token }}
+
+      - name: Compare upstream main with develop Cargo.lock
+        id: detect
+        run: python3 .github/scripts/update_opus_rs.py detect --repo . --github-output "$GITHUB_OUTPUT"
+
+      - name: No update needed
+        if: steps.detect.outputs.needs_update != 'true'
+        run: |
+          echo "Cargo.lock already pins opus-rs v${{ steps.detect.outputs.old_version }} @ ${{ steps.detect.outputs.old_sha }} (upstream main is ${{ steps.detect.outputs.new_sha }})."
+          echo "No branch, PR or validation run was created."
+
+      - name: Inspect existing update branch and PR
+        id: target
+        if: steps.detect.outputs.needs_update == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.OPUS_UPDATE_TOKEN || github.token }}
+          BRANCH: automation/update-opus-rs
+          NEW_SHA: ${{ steps.detect.outputs.new_sha }}
+        run: |
+          set -euo pipefail
+          pr_json=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base develop --state open --json number,url,headRefOid --limit 1)
+          pr_number=$(python3 -c 'import json,sys; rows=json.load(sys.stdin); print(rows[0]["number"] if rows else "")' <<<"$pr_json")
+          pr_url=$(python3 -c 'import json,sys; rows=json.load(sys.stdin); print(rows[0]["url"] if rows else "")' <<<"$pr_json")
+          already=false
+          if [ -n "$pr_number" ]; then
+            git fetch --no-tags origin "refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
+            branch_sha=$(python3 - <<'PY'
+          import subprocess, tomllib
+          text = subprocess.check_output(["git", "show", "origin/automation/update-opus-rs:Cargo.lock"], text=True)
+          data = tomllib.loads(text)
+          for pkg in data.get("package", []):
+              if pkg.get("name") == "opus-rs":
+                  source = pkg.get("source", "")
+                  print(source.rsplit("#", 1)[1] if "#" in source else "")
+                  break
+          PY
+          )
+            if [ "$branch_sha" = "$NEW_SHA" ]; then
+              already=true
+              echo "Open PR #$pr_number already locks opus-rs at $NEW_SHA; reusing it without duplicate commits."
+            fi
+          else
+            # A branch may remain from a closed/unmerged PR. Recreate it from
+            # develop when there is no open PR to reuse.
+            if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+              git push origin --delete "$BRANCH"
+            fi
+          fi
+          {
+            echo "pr_number=$pr_number"
+            echo "pr_url=$pr_url"
+            echo "already_up_to_date=$already"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Create update branch from develop
+        if: steps.detect.outputs.needs_update == 'true' && steps.target.outputs.already_up_to_date != 'true'
+        env:
+          BRANCH: automation/update-opus-rs
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$BRANCH" origin/develop
+
+      - name: Update only opus-rs in Cargo.lock
+        if: steps.detect.outputs.needs_update == 'true' && steps.target.outputs.already_up_to_date != 'true'
+        env:
+          NEW_SHA: ${{ steps.detect.outputs.new_sha }}
+          OLD_SHA: ${{ steps.detect.outputs.old_sha }}
+          OLD_VERSION: ${{ steps.detect.outputs.old_version }}
+          NEW_VERSION: ${{ steps.detect.outputs.new_version }}
+          COMPARE_URL: ${{ steps.detect.outputs.compare_url }}
+        run: |
+          set -euo pipefail
+          # Guard: only the lock entry should be refreshed. The manifest keeps
+          # restsend/opus-rs branch main; no unrelated crate is intentionally updated.
+          cargo update -p opus-rs
+          resolved_sha=$(python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          data = tomllib.loads(Path("Cargo.lock").read_text(encoding="utf-8"))
+          for pkg in data.get("package", []):
+              if pkg.get("name") == "opus-rs":
+                  source = pkg.get("source", "")
+                  print(source.rsplit("#", 1)[1] if "#" in source else "")
+                  break
+          PY
+          )
+          if [ "$resolved_sha" != "$NEW_SHA" ]; then
+            echo "cargo update resolved opus-rs to '$resolved_sha', expected upstream main '$NEW_SHA'" >&2
+            exit 1
+          fi
+          changed=$(git diff --name-only)
+          if [ "$changed" != "Cargo.lock" ]; then
+            echo "Unexpected files changed by cargo update -p opus-rs: $changed" >&2
+            git diff --stat >&2
+            exit 1
+          fi
+          git add Cargo.lock
+          git commit -m "chore(deps): update opus-rs to upstream main (v$NEW_VERSION @ ${NEW_SHA:0:9})" -m "v$OLD_VERSION ($OLD_SHA) -> v$NEW_VERSION ($NEW_SHA). Upstream compare: $COMPARE_URL. Lock-only change via cargo update -p opus-rs."
+          git diff --stat HEAD^ HEAD
+
+      - name: Push update branch
+        if: steps.detect.outputs.needs_update == 'true' && steps.target.outputs.already_up_to_date != 'true'
+        env:
+          BRANCH: automation/update-opus-rs
+          PR_NUMBER: ${{ steps.target.outputs.pr_number }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PR_NUMBER" ]; then
+            # Existing open PR: update its branch in place (no second PR).
+            git push --force-with-lease origin "HEAD:refs/heads/$BRANCH"
+          else
+            git push -u origin "HEAD:refs/heads/$BRANCH"
+          fi
+
+      - name: Render pull request body
+        if: steps.detect.outputs.needs_update == 'true' && steps.target.outputs.already_up_to_date != 'true'
+        env:
+          NEW_SHA: ${{ steps.detect.outputs.new_sha }}
+          NEW_VERSION: ${{ steps.detect.outputs.new_version }}
+          OLD_SHA: ${{ steps.detect.outputs.old_sha }}
+          OLD_VERSION: ${{ steps.detect.outputs.old_version }}
+          COMPARE_URL: ${{ steps.detect.outputs.compare_url }}
+        run: |
+          python3 .github/scripts/update_opus_rs.py pr-body             --new-sha "$NEW_SHA" --new-version "$NEW_VERSION"             --old-sha "$OLD_SHA" --old-version "$OLD_VERSION"             --compare-url "$COMPARE_URL" --output "$RUNNER_TEMP/opus-pr-body.md"
+
+      - name: Create or update pull request against develop
+        id: pr
+        if: steps.detect.outputs.needs_update == 'true' && steps.target.outputs.already_up_to_date != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.OPUS_UPDATE_TOKEN || github.token }}
+          BRANCH: automation/update-opus-rs
+          PR_NUMBER: ${{ steps.target.outputs.pr_number }}
+          NEW_SHA: ${{ steps.detect.outputs.new_sha }}
+          NEW_VERSION: ${{ steps.detect.outputs.new_version }}
+        run: |
+          set -euo pipefail
+          title="chore(deps): update opus-rs to upstream main (v$NEW_VERSION @ ${NEW_SHA:0:9})"
+          if [ -n "$PR_NUMBER" ]; then
+            gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$RUNNER_TEMP/opus-pr-body.md"
+            url=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json url --jq .url)
+            echo "created=false" >> "$GITHUB_OUTPUT"
+          else
+            url=$(gh pr create --repo "$GITHUB_REPOSITORY" --base develop --head "$BRANCH" --title "$title" --body-file "$RUNNER_TEMP/opus-pr-body.md")
+            PR_NUMBER=$(gh pr view "$BRANCH" --repo "$GITHUB_REPOSITORY" --json number --jq .number)
+            echo "created=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+          {
+            echo "### opus-rs update PR"
+            echo "- URL: $url"
+            echo "- Base: develop / branch: $BRANCH"
+            echo "- Upstream: v$NEW_VERSION @ $NEW_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Trigger validation when GITHUB_TOKEN created the PR
+        if: steps.detect.outputs.needs_update == 'true' && steps.target.outputs.already_up_to_date != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.OPUS_UPDATE_TOKEN || github.token }}
+          BOT_PR_TOKEN: ${{ secrets.OPUS_UPDATE_TOKEN }}
+          BRANCH: automation/update-opus-rs
+        run: |
+          set -euo pipefail
+          if [ -n "${BOT_PR_TOKEN:-}" ]; then
+            echo "OPUS_UPDATE_TOKEN is configured: push/PR events trigger the normal pull_request validation workflows."
+            exit 0
+          fi
+          # Events created with the built-in GITHUB_TOKEN do not recursively
+          # start most workflows. workflow_dispatch is a documented exception,
+          # so explicitly run both validation pipelines on the update branch.
+          # They run against the automation branch only and publish/deploy
+          # nothing (publish/deploy jobs require a push event on release refs).
+          gh workflow run build.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+          gh workflow run oci.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+          echo "Dispatched build.yml and oci.yml workflow_dispatch validation for $BRANCH."

@@ -182,6 +182,7 @@ cargo test --manifest-path worker/Cargo.toml
 | [`docs/RESOURCE_TESTING.md`](docs/RESOURCE_TESTING.md) | Audio Processor の長時間音声・メモリ制限下での再現可能な負荷テスト（ホスト／rootless Podman コンテナ）と測定手順 |
 | [`docs/DISTRIBUTION.md`](docs/DISTRIBUTION.md) | バイナリ・ソース配布時のライセンス遵守事項 |
 | [`docs/FDK_AAC_RUST_HANDOFF.md`](docs/FDK_AAC_RUST_HANDOFF.md) | 純 Rust AAC エンコーダ（`fdk-aac-rust`）の移行・修正記録 |
+| [`docs/OPUS_RS_UPSTREAM.md`](docs/OPUS_RS_UPSTREAM.md) | Opus エンコーダー（`opus-rs`）の上流移行、相互運用・性能検証、自動追従 Workflow |
 | [`AGENTS.md`](AGENTS.md) | リポジトリ開発規約（依存追加・ファイル分割・コミット・リリース手順） |
 
 ---

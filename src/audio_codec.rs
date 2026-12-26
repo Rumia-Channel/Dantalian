@@ -28,18 +28,26 @@ fn bitrate_bps(bitrate_kbps: u32) -> Result<u32, String> {
         .checked_mul(1_000)
         .ok_or_else(|| "audio bitrate overflows".to_string())
 }
-/// The codec libraries use large transient stack frames during construction and
-/// encoding. Keep those frames off Tokio/test threads with a dedicated stack.
-const CODEC_STACK_SIZE: usize = 8 * 1024 * 1024;
+/// fdk-aac-rust still uses large transient stack frames during construction
+/// and encoding. Keep those frames off Tokio/test threads with a dedicated
+/// stack.
+///
+/// Opus no longer needs this wrapper: opus-rs enables its `heap` feature by
+/// default, so `OpusEncoder`/`OpusDecoder` keep their working state on the
+/// heap and the public structs are small enough for ordinary caller stacks.
+/// Native Opus encode/decode paths therefore run inline; the small-stack tests
+/// below guard that assumption (upstream `tests/stack_usage_test.rs` also
+/// exercises a 768 KiB stack).
+const AAC_CODEC_STACK_SIZE: usize = 8 * 1024 * 1024;
 
-fn run_on_codec_stack<T, F>(job: F) -> Result<T, String>
+fn run_on_aac_codec_stack<T, F>(job: F) -> Result<T, String>
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T, String> + Send + 'static,
 {
     std::thread::Builder::new()
         .name("dantalian-audio-codec".to_string())
-        .stack_size(CODEC_STACK_SIZE)
+        .stack_size(AAC_CODEC_STACK_SIZE)
         .spawn(job)
         .map_err(|error| format!("audio codec thread spawn failed: {error}"))?
         .join()
@@ -93,8 +101,10 @@ pub fn encode_opus(
     let source_extension = normalize_extension(source_extension)
         .ok_or_else(|| "Invalid audio source extension".to_string())?;
     let decoded = decode_audio(source, &source_extension)?;
-    let source_id = source_id.to_string();
-    run_on_codec_stack(move || encode_opus_decoded(decoded, &source_id, Vec::new()))
+    // opus-rs defaults to `std` + `heap`: codec state lives on the heap and the
+    // caller thread does not need an enlarged stack. AAC keeps its dedicated
+    // stack wrapper below.
+    encode_opus_decoded(decoded, source_id, Vec::new())
 }
 
 pub fn encode_opus_file(
@@ -122,34 +132,30 @@ pub fn encode_opus_file_with_bitrate(
     let bitrate_bps = bitrate_bps(bitrate_kbps)?;
     let source_extension = normalize_extension(source_extension)
         .ok_or_else(|| "Invalid audio source extension".to_string())?;
-    let input = input.as_ref().to_path_buf();
-    let output_path = output.as_ref().to_path_buf();
-    let source_id = source_id.to_string();
-    run_on_codec_stack(move || {
-        let mut output = Some(BufWriter::new(
-            File::create(&output_path)
-                .map_err(|error| format!("Opus output create failed: {error}"))?,
-        ));
-        let mut encoder = None;
-        stream_audio_file(&input, &source_extension, |profile, samples| {
-            if encoder.is_none() {
-                encoder = Some(OpusStreamEncoder::new(
-                    profile,
-                    &source_id,
-                    bitrate_bps,
-                    output.take().expect("Opus output initialized"),
-                )?);
-            }
-            encoder
-                .as_mut()
-                .expect("Opus encoder initialized")
-                .accept(samples)
-        })?;
+    let input = input.as_ref();
+    let output_path = output.as_ref();
+    let mut output = Some(BufWriter::new(
+        File::create(output_path).map_err(|error| format!("Opus output create failed: {error}"))?,
+    ));
+    let mut encoder = None;
+    stream_audio_file(input, &source_extension, |profile, samples| {
+        if encoder.is_none() {
+            encoder = Some(OpusStreamEncoder::new(
+                profile,
+                source_id,
+                bitrate_bps,
+                output.take().expect("Opus output initialized"),
+            )?);
+        }
         encoder
-            .ok_or_else(|| "audio contains no decodable samples".to_string())?
-            .finish()?;
-        Ok(())
-    })
+            .as_mut()
+            .expect("Opus encoder initialized")
+            .accept(samples)
+    })?;
+    encoder
+        .ok_or_else(|| "audio contains no decodable samples".to_string())?
+        .finish()?;
+    Ok(())
 }
 
 fn encode_opus_decoded<W: Write>(
@@ -159,14 +165,12 @@ fn encode_opus_decoded<W: Write>(
 ) -> Result<W, String> {
     let profile = opus_profile_for(&decoded);
     let pcm = resample_audio(decoded, profile);
-    let mut encoder = Box::new(
-        OpusEncoder::new(
-            profile.target_rate as i32,
-            usize::from(profile.channels),
-            Application::Audio,
-        )
-        .map_err(|error| format!("Opus encoder creation failed: {error}"))?,
-    );
+    let mut encoder = OpusEncoder::new(
+        profile.target_rate as i32,
+        usize::from(profile.channels),
+        Application::Audio,
+    )
+    .map_err(|error| format!("Opus encoder creation failed: {error}"))?;
     encoder.bitrate_bps = TARGET_BITRATE as i32;
     encoder.use_cbr = false;
 
@@ -257,7 +261,7 @@ pub fn encode_aac(source: &[u8], source_extension: &str) -> Result<Vec<u8>, Stri
     let source_extension = normalize_extension(source_extension)
         .ok_or_else(|| "Invalid audio source extension".to_string())?;
     let decoded = decode_audio(source, &source_extension)?;
-    run_on_codec_stack(move || encode_aac_decoded(decoded, Vec::new()))
+    run_on_aac_codec_stack(move || encode_aac_decoded(decoded, Vec::new()))
 }
 
 pub fn encode_aac_file(
@@ -279,7 +283,7 @@ pub fn encode_aac_file_with_bitrate(
         .ok_or_else(|| "Invalid audio source extension".to_string())?;
     let input = input.as_ref().to_path_buf();
     let output_path = output.as_ref().to_path_buf();
-    run_on_codec_stack(move || {
+    run_on_aac_codec_stack(move || {
         let mut output = Some(BufWriter::new(
             File::create(&output_path)
                 .map_err(|error| format!("AAC output create failed: {error}"))?,
@@ -572,7 +576,7 @@ where
 
 struct OpusStreamEncoder<W: Write> {
     writer: PacketWriter<'static, W>,
-    encoder: Box<OpusEncoder>,
+    encoder: OpusEncoder,
     serial: u32,
     target_rate: u32,
     channels: usize,
@@ -591,14 +595,12 @@ impl<W: Write> OpusStreamEncoder<W> {
         bitrate_bps: u32,
         output: W,
     ) -> Result<Self, String> {
-        let mut encoder = Box::new(
-            OpusEncoder::new(
-                profile.target_rate as i32,
-                usize::from(profile.channels),
-                Application::Audio,
-            )
-            .map_err(|error| format!("Opus encoder creation failed: {error}"))?,
-        );
+        let mut encoder = OpusEncoder::new(
+            profile.target_rate as i32,
+            usize::from(profile.channels),
+            Application::Audio,
+        )
+        .map_err(|error| format!("Opus encoder creation failed: {error}"))?;
         encoder.bitrate_bps =
             i32::try_from(bitrate_bps).map_err(|_| "Opus bitrate is too large".to_string())?;
         encoder.use_cbr = false;
@@ -959,6 +961,7 @@ fn opus_tags() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
+    use std::path::Path;
 
     use ogg::PacketReader;
     use opus_rs::OpusDecoder;
@@ -1324,6 +1327,440 @@ mod tests {
         );
 
         std::fs::remove_dir_all(root).expect("remove bitrate test directory");
+    }
+
+    #[test]
+    fn opus_roundtrip_runs_on_ordinary_stack_with_upstream_heap() {
+        // opus-rs defaults to `std` + `heap`: working buffers are Box-allocated
+        // and the public encoder/decoder handle is tiny. Dantalian therefore
+        // runs Opus inline instead of spawning the old 8 MiB wrapper thread.
+        // 1 MiB matches a default Windows main-thread stack and is well above
+        // upstream's 768 KiB debug-build round-trip test.
+        let wav = sine_wav(48_000, 2, 9_600, 440.0, 0.5);
+        let ogg = std::thread::Builder::new()
+            .name("dantalian-opus-small-stack".to_string())
+            .stack_size(1024 * 1024)
+            .spawn(move || encode_opus(&wav, "wav", "small-stack"))
+            .expect("spawn Opus small-stack thread")
+            .join()
+            .expect("Opus encode must finish on a 1 MiB stack")
+            .expect("Opus encode on 1 MiB stack");
+        assert!(ogg.starts_with(b"OggS"));
+
+        // Exercise the low-rate mono SILK path as well, where a regression to
+        // inline state would also overflow an ordinary stack.
+        let mono = sine_wav(8_000, 1, 2_400, 440.0, 0.5);
+        let low_rate = std::thread::Builder::new()
+            .name("dantalian-opus-small-stack-8k".to_string())
+            .stack_size(1024 * 1024)
+            .spawn(move || encode_opus(&mono, "wav", "small-stack-8k"))
+            .expect("spawn 8 kHz Opus small-stack thread")
+            .join()
+            .expect("8 kHz Opus encode must finish on a 1 MiB stack")
+            .expect("8 kHz Opus encode on 1 MiB stack");
+        assert!(low_rate.starts_with(b"OggS"));
+    }
+
+    fn ffmpeg_available() -> bool {
+        std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false)
+    }
+
+    fn ffmpeg_has_libopus_decoder() -> bool {
+        std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-decoders"])
+            .output()
+            .map(|output| {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                stdout
+                    .lines()
+                    .chain(stderr.lines())
+                    .any(|line| line.split_whitespace().any(|field| field == "libopus"))
+            })
+            .unwrap_or(false)
+    }
+
+    fn ffmpeg_has_encoder(name: &str) -> bool {
+        std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-encoders"])
+            .output()
+            .map(|output| {
+                String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .any(|line| line.split_whitespace().any(|field| field == name))
+            })
+            .unwrap_or(false)
+    }
+
+    fn ffmpeg_probe_opus(path: &Path, expected_channels: u16) -> String {
+        let output = std::process::Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "a:0",
+                "-show_entries",
+                "stream=codec_name,channels,sample_rate",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(path)
+            .output()
+            .expect("spawn ffprobe");
+        assert!(
+            output.status.success(),
+            "ffprobe failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        assert!(
+            text.starts_with("opus,"),
+            "ffprobe did not identify Opus stream: {text:?}"
+        );
+        let fields: Vec<&str> = text.split(',').collect();
+        assert_eq!(
+            fields.len(),
+            3,
+            "unexpected ffprobe fields for Opus: {text:?}"
+        );
+        let expected_channels = expected_channels.to_string();
+        assert!(
+            fields.contains(&expected_channels.as_str()),
+            "unexpected channel count: {text:?}"
+        );
+        assert!(
+            fields.contains(&"48000"),
+            "unexpected sample rate: {text:?}"
+        );
+        text
+    }
+
+    fn ffmpeg_decode_opus(path: &Path, channels: u16) -> Vec<f32> {
+        let output = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-c:a", "libopus", "-i"])
+            .arg(path)
+            .args([
+                "-f",
+                "f32le",
+                "-acodec",
+                "pcm_f32le",
+                "-ac",
+                &channels.to_string(),
+                "-ar",
+                "48000",
+                "-",
+            ])
+            .output()
+            .expect("spawn ffmpeg libopus decoder");
+        assert!(
+            output.status.success(),
+            "ffmpeg/libopus decode failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let bytes = output.stdout;
+        assert!(!bytes.is_empty(), "ffmpeg produced no samples");
+        assert_eq!(bytes.len() % 4, 0, "f32le output length not aligned");
+        let decoded: Vec<f32> = bytes
+            .chunks_exact(4)
+            .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+            .collect();
+        assert!(
+            decoded.iter().all(|sample| sample.is_finite()),
+            "ffmpeg produced non-finite samples"
+        );
+        decoded
+    }
+
+    fn assert_decoded_tone(decoded: &[f32], channels: usize, expected_hz: f32, label: &str) {
+        assert!(!decoded.is_empty(), "{label}: no decoded samples");
+        assert_eq!(decoded.len() % channels, 0, "{label}: incomplete frame");
+        let mono: Vec<f32> = decoded.iter().step_by(channels).copied().collect();
+        // Skip decoder priming / codec delay at the start.
+        let skip = (mono.len() / 5).min(mono.len().saturating_sub(2));
+        let body = &mono[skip..];
+        assert!(body.len() > 100, "{label}: too few samples after priming");
+        let peak = body.iter().fold(0.0_f32, |max, value| max.max(value.abs()));
+        let rms = (body.iter().map(|value| value * value).sum::<f32>() / body.len() as f32).sqrt();
+        assert!(peak > 0.05, "{label}: peak {peak} too low (tone lost)");
+        assert!(rms > 0.03, "{label}: rms {rms} too low (tone lost)");
+        let crossings = body
+            .windows(2)
+            .filter(|pair| (pair[0] <= 0.0) != (pair[1] <= 0.0))
+            .count();
+        let seconds = body.len() as f32 / 48_000.0;
+        let measured_hz = crossings as f32 / (2.0 * seconds);
+        assert!(
+            (measured_hz - expected_hz).abs() <= expected_hz * 0.2,
+            "{label}: tone at {measured_hz:.1} Hz, expected ~{expected_hz} Hz"
+        );
+    }
+
+    fn opus_head_profile(ogg: &[u8]) -> (u8, u32, u16) {
+        let mut reader = PacketReader::new(Cursor::new(ogg.to_vec()));
+        let head = reader
+            .read_packet()
+            .expect("OpusHead packet")
+            .expect("OpusHead present");
+        assert_eq!(&head.data[..8], b"OpusHead");
+        let channels = head.data[9];
+        let input_rate = u32::from_le_bytes(head.data[12..16].try_into().unwrap());
+        let pre_skip = u16::from_le_bytes(head.data[10..12].try_into().unwrap());
+        (channels, input_rate, pre_skip)
+    }
+
+    fn interop_temp_dir(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dantalian-opus-interop-{label}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create interop temp dir");
+        dir
+    }
+
+    #[test]
+    fn opus_ffmpeg_interop_matrix_covers_rates_channels_and_tones() {
+        if !ffmpeg_available() || !ffmpeg_has_libopus_decoder() {
+            eprintln!("skipping opus_ffmpeg_interop_matrix: ffmpeg/libopus decoder unavailable");
+            return;
+        }
+        let dir = interop_temp_dir("matrix");
+        // Input rates exercise every Dantalian target bucket: 8/12/16/24/48 kHz
+        // (11.025/22.05/32/44.1/96 kHz are resampled up to the next bucket).
+        let cases: &[(u32, u16)] = &[
+            (8_000, 1),
+            (11_025, 1),
+            (12_000, 1),
+            (16_000, 2),
+            (22_050, 1),
+            (24_000, 1),
+            (32_000, 2),
+            (44_100, 2),
+            (48_000, 2),
+            (96_000, 2),
+        ];
+        for &(source_rate, channels) in cases {
+            let frames = (usize::try_from(source_rate).unwrap() * 150) / 1000;
+            let wav = sine_wav(source_rate, channels, frames, 440.0, 0.5);
+            let ogg = encode_opus(&wav, "wav", &format!("interop-{source_rate}-{channels}"))
+                .unwrap_or_else(|error| panic!("encode {source_rate} Hz: {error}"));
+            let (head_channels, head_rate, pre_skip) = opus_head_profile(&ogg);
+            assert_eq!(
+                u16::from(head_channels),
+                channels,
+                "{source_rate} Hz channels"
+            );
+            assert_eq!(
+                head_rate,
+                opus_sample_rate(source_rate),
+                "{source_rate} Hz input rate in OpusHead"
+            );
+            assert_eq!(pre_skip, OPUS_LOOKAHEAD_48K as u16);
+            let path = dir.join(format!("matrix-{source_rate}-{channels}.opus"));
+            std::fs::write(&path, &ogg).expect("write Opus fixture");
+            let label = format!("{source_rate} Hz/{channels}ch");
+            ffmpeg_probe_opus(&path, channels);
+            let decoded = ffmpeg_decode_opus(&path, channels);
+            assert_decoded_tone(&decoded, usize::from(channels), 440.0, &label);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opus_streaming_file_interop_handles_partial_frames_and_bitrate() {
+        if !ffmpeg_available() || !ffmpeg_has_libopus_decoder() {
+            eprintln!("skipping opus_streaming_file_interop: ffmpeg/libopus decoder unavailable");
+            return;
+        }
+        let dir = interop_temp_dir("stream");
+        // 14,000 frames at 48 kHz is 14 full 20 ms frames plus a 560-sample
+        // remainder; the streaming encoder must pad the last packet and keep
+        // the Ogg granule position/duration interoperable with libopus.
+        let frames = 14_000usize;
+        let source = sine_wav(48_000, 2, frames, 440.0, 0.5);
+        let input = dir.join("partial.wav");
+        std::fs::write(&input, &source).expect("write WAV input");
+        let output = dir.join("partial.opus");
+        encode_opus_file_with_bitrate(&input, &output, "wav", "interop-stream", 192)
+            .expect("streaming Opus encode");
+        ffmpeg_probe_opus(&output, 2);
+        let decoded = ffmpeg_decode_opus(&output, 2);
+        let decoded_frames = decoded.len() / 2;
+        let difference = decoded_frames.abs_diff(frames);
+        assert!(
+            difference <= 2_400,
+            "libopus decoded {decoded_frames} frames from {frames} input frames (delta {difference})"
+        );
+        assert_decoded_tone(&decoded, 2, 440.0, "streaming partial frame");
+
+        // The in-memory convenience path must interoperate too (it shares the
+        // streaming encoder now, but keeps a separate packetisation path in
+        // tests). Encode at a higher bitrate to cover the bitrate setter.
+        let high = dir.join("high.opus");
+        let in_memory = encode_opus(&source, "wav", "interop-memory").expect("in-memory Opus");
+        std::fs::write(&high, in_memory).expect("write in-memory Opus");
+        let decoded_high = ffmpeg_decode_opus(&high, 2);
+        assert_decoded_tone(&decoded_high, 2, 440.0, "in-memory 48 kHz stereo");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opus_encoder_accepts_ffmpeg_flac_and_mp3_inputs() {
+        if !ffmpeg_available() || !ffmpeg_has_libopus_decoder() {
+            eprintln!("skipping opus FLAC/MP3 input interop: ffmpeg/libopus unavailable");
+            return;
+        }
+        let dir = interop_temp_dir("inputs");
+        let wav_path = dir.join("source.wav");
+        std::fs::write(&wav_path, sine_wav(44_100, 2, 44_100 * 3 / 10, 440.0, 0.5))
+            .expect("write source WAV");
+        let have_mp3_encoder = ffmpeg_has_encoder("libmp3lame");
+        let cases: &[(&str, &[&str])] = &[
+            ("flac", &["-c:a", "flac"]),
+            ("mp3", &["-c:a", "libmp3lame", "-b:a", "128k"]),
+        ];
+        let mut tested = Vec::new();
+        for &(extension, encoder_args) in cases {
+            if extension == "mp3" && !have_mp3_encoder {
+                eprintln!("skipping MP3 input case: ffmpeg lacks libmp3lame encoder");
+                continue;
+            }
+            let input = dir.join(format!("input.{extension}"));
+            let converted = std::process::Command::new("ffmpeg")
+                .args(["-y", "-v", "error", "-i"])
+                .arg(&wav_path)
+                .args(encoder_args)
+                .arg(&input)
+                .output()
+                .expect("spawn ffmpeg input converter");
+            assert!(
+                converted.status.success(),
+                "ffmpeg failed to create {extension} fixture: {}",
+                String::from_utf8_lossy(&converted.stderr)
+            );
+            let output_path = dir.join(format!("from-{extension}.opus"));
+            encode_opus_file_with_bitrate(&input, &output_path, extension, "interop-input", 192)
+                .unwrap_or_else(|error| panic!("encode {extension} input: {error}"));
+            ffmpeg_probe_opus(&output_path, 2);
+            let decoded = ffmpeg_decode_opus(&output_path, 2);
+            assert_decoded_tone(&decoded, 2, 440.0, &format!("{extension} input"));
+            tested.push(extension);
+        }
+        assert!(tested.contains(&"flac"), "FLAC input case must run");
+        if have_mp3_encoder {
+            assert!(tested.contains(&"mp3"), "MP3 input case must run");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opus_decoder_accepts_libopus_encoded_packets() {
+        if !ffmpeg_available() || !ffmpeg_has_encoder("libopus") {
+            eprintln!("skipping libopus->OpusDecoder test: ffmpeg/libopus encoder unavailable");
+            return;
+        }
+        let dir = interop_temp_dir("decode");
+        let wav_path = dir.join("source.wav");
+        std::fs::write(&wav_path, sine_wav(48_000, 2, 14_400, 440.0, 0.5))
+            .expect("write source WAV");
+        let ogg_path = dir.join("libopus.opus");
+        let encoded = std::process::Command::new("ffmpeg")
+            .args(["-y", "-v", "error", "-i"])
+            .arg(&wav_path)
+            .args(["-c:a", "libopus", "-b:a", "192k", "-f", "ogg"])
+            .arg(&ogg_path)
+            .output()
+            .expect("spawn ffmpeg libopus encoder");
+        assert!(
+            encoded.status.success(),
+            "ffmpeg/libopus encode failed: {}",
+            String::from_utf8_lossy(&encoded.stderr)
+        );
+        let bytes = std::fs::read(&ogg_path).expect("read libopus output");
+        let mut reader = PacketReader::new(Cursor::new(bytes));
+        let head = reader
+            .read_packet()
+            .expect("read OpusHead")
+            .expect("OpusHead present");
+        assert_eq!(&head.data[..8], b"OpusHead");
+        let channels = usize::from(head.data[9]);
+        assert_eq!(channels, 2);
+        let tags = reader
+            .read_packet()
+            .expect("read OpusTags")
+            .expect("OpusTags present");
+        assert_eq!(&tags.data[..8], b"OpusTags");
+        let mut decoder = OpusDecoder::new(48_000, channels).expect("create OpusDecoder");
+        let mut samples = Vec::new();
+        let mut packet_count = 0usize;
+        while let Some(packet) = reader.read_packet().expect("read audio packet") {
+            let mut output = vec![0.0_f32; 5_760 * channels];
+            let count = decoder
+                .decode(&packet.data, 5_760, &mut output)
+                .expect("decode libopus packet");
+            assert!(count > 0);
+            samples.extend_from_slice(&output[..count * channels]);
+            packet_count += 1;
+        }
+        assert!(
+            packet_count >= 10,
+            "expected >=10 packets, got {packet_count}"
+        );
+        assert!(samples.iter().all(|sample| sample.is_finite()));
+        assert_decoded_tone(&samples, channels, 440.0, "libopus -> OpusDecoder");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opus_silence_invalid_inputs_and_failure_recovery() {
+        let dir = interop_temp_dir("edge");
+        let silence = pcm_wav(48_000, 2, 9_600);
+        let ogg = encode_opus(&silence, "wav", "silence").expect("encode silence");
+        assert!(ogg.starts_with(b"OggS"));
+        if ffmpeg_available() && ffmpeg_has_libopus_decoder() {
+            let path = dir.join("silence.opus");
+            std::fs::write(&path, &ogg).expect("write silence Opus");
+            ffmpeg_probe_opus(&path, 2);
+            let decoded = ffmpeg_decode_opus(&path, 2);
+            let peak = decoded
+                .iter()
+                .fold(0.0_f32, |max, value| max.max(value.abs()));
+            assert!(peak < 0.02, "encoded silence decoded to peak {peak}");
+        } else {
+            eprintln!("ffmpeg unavailable; silence checked only as Ogg output");
+        }
+
+        // Invalid/abnormal inputs return errors instead of panicking.
+        assert!(encode_opus(b"", "wav", "empty").is_err());
+        assert!(encode_opus(b"RIFF-not-a-valid-wave", "wav", "bad-wav").is_err());
+        assert!(encode_opus(b"not an audio stream at all", "mp3", "bad-mp3").is_err());
+        assert!(encode_opus(&silence, "../bad", "bad-ext").is_err());
+        assert!(bitrate_bps(7).is_err());
+        assert!(bitrate_bps(513).is_err());
+
+        // A failed file conversion must not prevent a later retry from
+        // producing a valid file at the same output path.
+        let bad_input = dir.join("broken.wav");
+        std::fs::write(&bad_input, b"definitely not a wave file").expect("write bad input");
+        let output = dir.join("recover.opus");
+        let failed = encode_opus_file_with_bitrate(&bad_input, &output, "wav", "broken", 192);
+        assert!(failed.is_err(), "broken WAV must fail");
+        let good_input = dir.join("good.wav");
+        std::fs::write(&good_input, sine_wav(48_000, 2, 4_800, 440.0, 0.5))
+            .expect("write good input");
+        encode_opus_file_with_bitrate(&good_input, &output, "wav", "recovered", 192)
+            .expect("retry after failed conversion");
+        let recovered = std::fs::read(&output).expect("read recovered file");
+        assert!(recovered.starts_with(b"OggS"));
+        if ffmpeg_available() && ffmpeg_has_libopus_decoder() {
+            let decoded = ffmpeg_decode_opus(&output, 2);
+            assert!(!decoded.is_empty());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn pcm_wav(sample_rate: u32, channels: u16, frames: usize) -> Vec<u8> {

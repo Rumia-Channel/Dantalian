@@ -5,7 +5,7 @@
 ## 現行構成 (2026-09-06 解消後)
 
 - **採用**: `Rumia-Channel/fdk-aac-rust` (`rev f5d8ed5`, Fraunhofer FDK AAC の純 Rust 移植版修正フォーク、C/C++ コンパイラ不要)。
-- `opus-rs = "0"` (`Rumia-Channel/opus-rs` git 依存)。純 Rust Opus 実装。
+- `opus-rs = { git = "https://github.com/restsend/opus-rs.git", branch = "main", optional = true }`（上流 `restsend/opus-rs`、Cargo.lock で SHA 固定）。純 Rust Opus 実装。旧 `Rumia-Channel/opus-rs` fork からの移行と検証は [OPUS_RS_UPSTREAM.md](OPUS_RS_UPSTREAM.md) を参照。
 - `src/audio_codec.rs`: `PureRustEncoderParameters` + `set_parameter()` 方式。
   `encode_transport_f32(&[f32])` でエンコード。入力は f32 インタリーブ。
   `ChannelMode` は u32 (1=mono, 2=stereo)。>2ch は明示エラー
