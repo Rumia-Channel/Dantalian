@@ -9,12 +9,12 @@
 
     /* カードグリッドの幅帯。未指定 (= 中) が既定。
        data-card-size (lg/sm) とブレークポイント (responsive.css) で上書きする。
-       「中」の音楽カードは従来の密度 (min 11rem) を 12.5rem 固定幅として再現、
-       書籍カードはそれより一段小さい固定幅。固定幅は端数 px が出ない値を選ぶ。 */
+       minmax(min, 1fr) で列は行いっぱいに伸縮し、auto-fill の空トラックが
+       カードの過剰な拡大を抑える。 */
     --card-min-w: 8.75rem;
-    --card-max-w: 8.75rem;
+    --card-max-w: 1fr;
     --music-card-min-w: 12.5rem;
-    --music-card-max-w: 12.5rem;
+    --music-card-max-w: 1fr;
     --card-min-w-in-series: calc(var(--card-min-w) * 0.75);
     /* カード高さをサイズに比例させるための係数（シリーズカード等で使用） */
     --card-scale: 0.72;
@@ -132,9 +132,9 @@ html[data-card-size="lg"] {
 
 html[data-card-size="sm"] {
     --card-min-w: 6rem;
-    --card-max-w: 6rem;
+    --card-max-w: 1fr;
     --music-card-min-w: 11rem;
-    --music-card-max-w: 11rem;
+    --music-card-max-w: 1fr;
     --card-scale: 0.45;
 }
 

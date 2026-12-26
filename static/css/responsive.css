@@ -24,9 +24,9 @@
 :where(html[data-constrained="true"]) {
     &:root {
         --card-min-w: 7.5rem;
-        --card-max-w: 7.5rem;
+        --card-max-w: 1fr;
         --music-card-min-w: 11rem;
-        --music-card-max-w: 11rem;
+        --music-card-max-w: 1fr;
     }
     &:is(html[data-card-size="lg"]) {
         --card-min-w: 10rem;
@@ -34,9 +34,9 @@
     }
     &:is(html[data-card-size="sm"]) {
         --card-min-w: 5rem;
-        --card-max-w: 5rem;
+        --card-max-w: 1fr;
         --music-card-min-w: 7rem;
-        --music-card-max-w: 7rem;
+        --music-card-max-w: 1fr;
     }
 
     #app {
@@ -168,9 +168,9 @@
 :where(html[data-narrow="true"]) {
     &:root {
         --card-min-w: 6.25rem;
-        --card-max-w: 6.25rem;
+        --card-max-w: 1fr;
         --music-card-min-w: 8.5rem;
-        --music-card-max-w: 8.5rem;
+        --music-card-max-w: 1fr;
     }
     &:is(html[data-card-size="lg"]) {
         --card-min-w: 9rem;
@@ -324,9 +324,9 @@
 
 html[data-compact="true"] {
     --card-min-w: 5.5rem;
-    --card-max-w: 5.5rem;
+    --card-max-w: 1fr;
     --music-card-min-w: 8.5rem;
-    --music-card-max-w: 8.5rem;
+    --music-card-max-w: 1fr;
 }
 
 html[data-compact="true"][data-card-size="lg"] {
@@ -336,9 +336,9 @@ html[data-compact="true"][data-card-size="lg"] {
 
 html[data-compact="true"][data-card-size="sm"] {
     --card-min-w: 3.5rem;
-    --card-max-w: 3.5rem;
+    --card-max-w: 1fr;
     --music-card-min-w: 4.5rem;
-    --music-card-max-w: 4.5rem;
+    --music-card-max-w: 1fr;
 }
 
 html[data-compact="true"] #app {
@@ -427,11 +427,6 @@ html[data-compact="true"] .series-card {
 
 html[data-compact="true"] .grand-series-card {
     min-height: 20rem;
-}
-
-/* series.css が !important のため同じ強度で上書きする */
-html[data-compact="true"] .grand-series-covers {
-    grid-template-columns: repeat(4, 1fr) !important;
 }
 
 html[data-compact="true"] .series-list-item,

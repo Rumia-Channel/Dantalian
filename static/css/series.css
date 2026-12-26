@@ -8,7 +8,6 @@
     cursor: pointer;
     display: flex;
     flex-direction: column;
-    min-height: calc(24rem * var(--card-scale));
 }
 
 .series-card:hover {
@@ -25,16 +24,32 @@
     align-content: center;
 }
 
+/* 列数は JS が件数から出す (1冊だけのシリーズで右側が空洞にならないように)。
+   n1 はタイルが全面に張りすぎないよう幅を抑えて中央に寄せる。 */
+.series-covers--n1 {
+    grid-template-columns: 1fr;
+    max-width: 55%;
+    margin-inline: auto;
+}
+
+.series-covers--n2 { grid-template-columns: repeat(2, 1fr); }
+.series-covers--n3 { grid-template-columns: repeat(3, 1fr); }
+.series-covers--n4 { grid-template-columns: repeat(4, 1fr); }
+.series-covers--n5 { grid-template-columns: repeat(5, 1fr); }
+.series-covers--n6 { grid-template-columns: repeat(6, 1fr); }
+
 .series-covers .book-cover {
     width: 100%;
     aspect-ratio: 2/3;
     object-fit: contain;
+    background: var(--color-bg-input);
     display: block;
 }
 
 .series-covers .book-cover-placeholder {
     width: 100%;
     aspect-ratio: 2/3;
+    background: var(--color-bg-input);
 }
 
 .series-info {
@@ -211,7 +226,6 @@
     cursor: pointer;
     display: flex;
     flex-direction: column;
-    min-height: calc(28rem * var(--card-scale));
 }
 
 .grand-series-card:hover {
@@ -219,12 +233,8 @@
     border-color: var(--color-border-light);
 }
 
-.grand-series-covers {
-    grid-template-columns: repeat(6, 1fr) !important;
-}
-
 .grand-label {
-    color: var(--color-accent) !important;
+    color: var(--color-accent);
 }
 
 .gs-list-item {

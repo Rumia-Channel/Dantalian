@@ -1,7 +1,7 @@
 let isBooksCatalogue = document.body.dataset.catalogue === "books";
 let catalogueStoragePrefix = isBooksCatalogue ? "dantalian_books" : "dantalian";
 let catalogueSearchKey = isBooksCatalogue ? "dantalian_books_search" : "dantalian_book_search";
-let currentView = localStorage.getItem(`${catalogueStoragePrefix}_view`) || "author";
+let currentView = localStorage.getItem(`${catalogueStoragePrefix}_view`) || "grid";
 let currentSort = localStorage.getItem(`${catalogueStoragePrefix}_sort`) || "id";
 let currentTypeFilter = "all";
 let authorBookGrid = null;
@@ -88,7 +88,7 @@ function mountBookGrid(options = {}) {
     catalogueSearchKey = isBooksCatalogue ? "dantalian_books_search" : "dantalian_book_search";
 
     const query = options.query || {};
-    const storedView = localStorage.getItem(`${catalogueStoragePrefix}_view`) || "author";
+    const storedView = localStorage.getItem(`${catalogueStoragePrefix}_view`) || "grid";
     const storedSort = localStorage.getItem(`${catalogueStoragePrefix}_sort`) || "id";
     const storedTypeFilter = localStorage.getItem("dantalian_type_filter");
 
@@ -239,9 +239,14 @@ function getPrimaryCreator(item) {
     if (item.sourceType === "cd") {
         const artist = getCdArtistIdentity(item);
         if (!artist) return null;
+        // CD のアーティストが登録済みアーティストと同名なら同じグループへ
+        // まとめる (書籍側とキーを揃え、アーティスト別表示の分裂を防ぐ)。
+        const localId = artist.source === "author" ? null : findLocalAuthorId(artist.name);
         const key = artist.source === "author"
             ? `author:${artist.id}`
-            : `artist:${normalizeSearchText(artist.name)}`;
+            : localId != null
+                ? `author:${localId}`
+                : `author-name:${normalizeSearchText(artist.name)}`;
         return { key, name: artist.name };
     }
     const author = getPrimaryAuthor(item);
@@ -669,9 +674,10 @@ function renderSeriesCard(series, books) {
     const offlineApi = offlineAvailabilityApi();
     const unavailable = Boolean(offlineApi && typeof offlineApi.isItemAvailableOffline === "function"
         && books.length > 0 && !books.some((book) => offlineApi.isItemAvailableOffline(book)));
+    const cols = Math.min(Math.max(books.length, 1), 4);
     return `
     <div class="series-card${unavailable ? " is-offline-unavailable" : ""}" onclick="showSeriesModal(${series.series_id})">
-        <div class="series-covers">${coversHtml}</div>
+        <div class="series-covers series-covers--n${cols}">${coversHtml}</div>
         <div class="series-info">
             <div class="series-label">シリーズ</div>
             <div class="series-title">${escapeHtml(series.series_name)}</div>
@@ -704,9 +710,10 @@ function renderGrandSeriesCard(gs, books) {
     const offlineApi = offlineAvailabilityApi();
     const unavailable = Boolean(offlineApi && typeof offlineApi.isItemAvailableOffline === "function"
         && books.length > 0 && !books.some((book) => offlineApi.isItemAvailableOffline(book)));
+    const cols = Math.min(Math.max(books.length, 1), 6);
     return `
     <div class="grand-series-card${unavailable ? " is-offline-unavailable" : ""}" onclick="showGrandSeriesModal(${gs.id})">
-        <div class="series-covers grand-series-covers">${coversHtml}</div>
+        <div class="series-covers grand-series-covers series-covers--n${cols}">${coversHtml}</div>
         <div class="series-info">
             <div class="series-label grand-label">大シリーズ</div>
             <div class="series-title">${escapeHtml(gs.name)}</div>
