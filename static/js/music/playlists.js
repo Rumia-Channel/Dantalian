@@ -167,6 +167,18 @@ function renderPlaylistPickerCovers(modal, selectedId) {
     select.innerHTML = options.join("");
 }
 
+// 開く前のフォーカスを保持し、閉じたら戻す (モーダルの基本動作)。
+let playlistPickerPreviousFocus = null;
+
+function closePlaylistPicker(modal) {
+    modal.hidden = true;
+    if (playlistPickerPreviousFocus && typeof playlistPickerPreviousFocus.focus === "function"
+        && document.contains(playlistPickerPreviousFocus)) {
+        playlistPickerPreviousFocus.focus();
+    }
+    playlistPickerPreviousFocus = null;
+}
+
 function ensurePlaylistPicker() {
     let modal = document.getElementById("player-playlist-modal");
     if (modal) return modal;
@@ -209,10 +221,17 @@ function ensurePlaylistPicker() {
         </section>`;
     document.body.appendChild(modal);
 
+    modal.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && modal.dataset.busy !== "true") {
+            event.stopPropagation();
+            closePlaylistPicker(modal);
+        }
+    });
+
     modal.addEventListener("click", async (event) => {
         if (modal.dataset.busy === "true") return;
         if (event.target === modal || event.target.closest("[data-playlist-picker-close]")) {
-            modal.hidden = true;
+            closePlaylistPicker(modal);
             return;
         }
         const button = event.target.closest("[data-playlist-id]");
@@ -223,7 +242,7 @@ function ensurePlaylistPicker() {
         try {
             await addTrackIdsToPlaylist(Number(button.dataset.playlistId), ids);
             setPlaylistPickerStatus(modal, "");
-            modal.hidden = true;
+            closePlaylistPicker(modal);
         } catch (err) {
             setPlaylistPickerStatus(modal, err.message || "追加に失敗しました", true);
         } finally {
@@ -252,7 +271,7 @@ function ensurePlaylistPicker() {
                 }),
             });
             storePlaylist(playlist);
-            modal.hidden = true;
+            closePlaylistPicker(modal);
         } catch (err) {
             setPlaylistPickerStatus(modal, err.message || "作成に失敗しました", true);
         } finally {
@@ -288,6 +307,7 @@ async function openPlaylistPicker({ trackIds, defaultCoverCdId = null } = {}) {
     renderPlaylistPickerOptions(modal);
     renderPlaylistPickerCovers(modal, defaultCoverCdId == null ? null : Number(defaultCoverCdId));
     setPlaylistPickerStatus(modal, "");
+    if (modal.hidden) playlistPickerPreviousFocus = document.activeElement;
     modal.hidden = false;
     if (playlistLoadError) setPlaylistPickerStatus(modal, `一覧を取得できませんでした: ${playlistLoadError}`, true);
     modal.querySelector("[data-playlist-picker-name]").focus();

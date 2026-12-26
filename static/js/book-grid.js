@@ -648,7 +648,7 @@ function renderCdCard(item) {
             </div>` : "";
 
     return `
-    <div class="book-card cd-card-v${albumUnavailable ? " is-offline-unavailable" : ""}" onclick="showCdDetail(${item.originalId})">
+    <div class="book-card cd-card-v${albumUnavailable ? " is-offline-unavailable" : ""}" role="button" tabindex="0" aria-label="${escapeAttr(item.title)}の詳細を表示" onclick="showCdDetail(${item.originalId})" onkeydown="if(event.target===this&&(event.key==='Enter'||event.key===' ')){event.preventDefault();this.click();}">
         ${
             item.cover_url
                 ? `<img class="book-cover" src="/images/${escapeAttr(item.cover_url)}" alt="${escapeAttr(item.title)}" loading="lazy">`
@@ -676,7 +676,7 @@ function renderSeriesCard(series, books) {
         && books.length > 0 && !books.some((book) => offlineApi.isItemAvailableOffline(book)));
     const cols = Math.min(Math.max(books.length, 1), 4);
     return `
-    <div class="series-card${unavailable ? " is-offline-unavailable" : ""}" onclick="showSeriesModal(${series.series_id})">
+    <div class="series-card${unavailable ? " is-offline-unavailable" : ""}" role="button" tabindex="0" aria-label="${escapeAttr(series.series_name)}の巻一覧を表示" onclick="showSeriesModal(${series.series_id})" onkeydown="if(event.target===this&&(event.key==='Enter'||event.key===' ')){event.preventDefault();this.click();}">
         <div class="series-covers series-covers--n${cols}">${coversHtml}</div>
         <div class="series-info">
             <div class="series-label">シリーズ</div>
@@ -712,7 +712,7 @@ function renderGrandSeriesCard(gs, books) {
         && books.length > 0 && !books.some((book) => offlineApi.isItemAvailableOffline(book)));
     const cols = Math.min(Math.max(books.length, 1), 6);
     return `
-    <div class="grand-series-card${unavailable ? " is-offline-unavailable" : ""}" onclick="showGrandSeriesModal(${gs.id})">
+    <div class="grand-series-card${unavailable ? " is-offline-unavailable" : ""}" role="button" tabindex="0" aria-label="${escapeAttr(gs.name)}の内容を表示" onclick="showGrandSeriesModal(${gs.id})" onkeydown="if(event.target===this&&(event.key==='Enter'||event.key===' ')){event.preventDefault();this.click();}">
         <div class="series-covers grand-series-covers series-covers--n${cols}">${coversHtml}</div>
         <div class="series-info">
             <div class="series-label grand-label">大シリーズ</div>

@@ -576,6 +576,14 @@ input[type="number"]::-webkit-outer-spin-button {
     outline-offset: 0.125rem;
 }
 
+/* 統一フォーカスリング。個別に focus-visible を定義しない操作要素
+   (カード・トラック行・ヘッダーボタン等) へ既定の可視インジケータを与える。
+   テキスト入力系は input:focus のボーダー+リングで別途示される。 */
+:is(button, [role="button"], a[href], summary, [tabindex]):focus-visible {
+    outline: 0.125rem solid var(--color-primary-hover);
+    outline-offset: 0.125rem;
+}
+
 .btn-md {
     padding: 0.45rem 1.1rem;
     font-size: 0.85rem;
@@ -935,7 +943,8 @@ input[type="number"]::-webkit-outer-spin-button {
     transition: background 0.1s;
 }
 
-.ss-item:hover {
+.ss-item:hover,
+.ss-item--highlight {
     background: var(--color-bg-hover);
 }
 

@@ -415,8 +415,15 @@ body.player-mini-active #app {
     cursor: pointer;
 }
 
+/* フォーカス可視化: base の input:focus リングを消すだけだとキーボード操作が
+   見えなくなるので、スライダー専用のリングを用意する */
 .player-volslider:focus {
     box-shadow: none;
+}
+
+.player-volslider:focus-visible {
+    outline: 0.125rem solid var(--color-primary-hover);
+    outline-offset: 0.125rem;
 }
 
 .player-volume-native-note {

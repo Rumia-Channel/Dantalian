@@ -69,6 +69,47 @@ function getDetailContent() {
     return document.getElementById("detail-content");
 }
 
+// --- モーダルのフォーカス管理 ---
+// 開いた時点のフォーカスを保持し、閉じたら戻す。Tab はモーダル内で循環させる。
+let detailPreviousFocus = null;
+
+const DETAIL_FOCUSABLE = "button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
+
+function detailTrapTab(e) {
+    const overlayEl = getDetailOverlay();
+    if (!overlayEl || overlayEl.classList.contains("hidden")) return;
+    if (e.key !== "Tab") return;
+    const modal = overlayEl.querySelector(".detail-modal");
+    if (!modal) return;
+    const focusable = [...modal.querySelectorAll(DETAIL_FOCUSABLE)]
+        .filter((el) => el.offsetParent !== null || el === document.activeElement);
+    if (focusable.length === 0) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !modal.contains(document.activeElement))) {
+        e.preventDefault();
+        last.focus();
+    } else if (!e.shiftKey && (document.activeElement === last || !modal.contains(document.activeElement))) {
+        e.preventDefault();
+        first.focus();
+    }
+}
+
+document.addEventListener("keydown", detailTrapTab);
+
+// モーダルを開く。表示中に開き直す場合 (詳細→シリーズ等) は元のフォーカスを保持する。
+function openDetailOverlay() {
+    const overlayEl = getDetailOverlay();
+    if (!overlayEl) return;
+    const wasHidden = overlayEl.classList.contains("hidden");
+    if (wasHidden) detailPreviousFocus = document.activeElement;
+    overlayEl.classList.remove("hidden");
+    const modal = overlayEl.querySelector(".detail-modal");
+    if (!modal) return;
+    const target = modal.querySelector(".detail-close") || modal.querySelector(DETAIL_FOCUSABLE);
+    if (target && typeof target.focus === "function") target.focus();
+}
+
 // href 用 URL サニタイザ: http/https/相対パスのみ許可し javascript: 等を遮断
 function safeUrl(url) {
     const s = String(url == null ? "" : url).trim();
@@ -108,7 +149,7 @@ function showGrandSeriesModal(gsId) {
             <div class="gs-modal-section-title">${escapeHtml(series ? series.name : "")}</div>
             <div class="series-modal-grid">
                 ${sortedBooks.map((b) => `
-                    <div class="series-modal-item${detailOfflineItemClass(b)}" onclick="${catalogueItemClickHandler(b)}">
+                    <div class="series-modal-item${detailOfflineItemClass(b)}" role="button" tabindex="0" aria-label="${escapeAttr(b.title)}を表示" onclick="${catalogueItemClickHandler(b)}" onkeydown="if(event.target===this&&(event.key==='Enter'||event.key===' ')){event.preventDefault();this.click();}">
                         ${b.cover_url
                             ? `<img class="book-cover" src="/images/${escapeAttr(b.cover_url)}" alt="" loading="lazy">`
                             : '<div class="book-cover-placeholder">No Image</div>'}
@@ -126,7 +167,7 @@ function showGrandSeriesModal(gsId) {
             <div class="gs-modal-section-title">個別アイテム</div>
             <div class="series-modal-grid">
                 ${sortedIndividuals.map((b) => `
-                    <div class="series-modal-item${detailOfflineItemClass(b)}" onclick="${catalogueItemClickHandler(b)}">
+                    <div class="series-modal-item${detailOfflineItemClass(b)}" role="button" tabindex="0" aria-label="${escapeAttr(b.title)}を表示" onclick="${catalogueItemClickHandler(b)}" onkeydown="if(event.target===this&&(event.key==='Enter'||event.key===' ')){event.preventDefault();this.click();}">
                         ${b.cover_url
                             ? `<img class="book-cover" src="/images/${escapeAttr(b.cover_url)}" alt="" loading="lazy">`
                             : '<div class="book-cover-placeholder">No Image</div>'}
@@ -145,7 +186,7 @@ function showGrandSeriesModal(gsId) {
         ${contentHtml || '<p class="text-dim">アイテムがありません</p>'}
     `;
 
-    overlayEl.classList.remove("hidden");
+    openDetailOverlay();
     activeDetailRefresh = () => showGrandSeriesModal(gsId);
 }
 
@@ -157,7 +198,7 @@ function showSeriesModal(seriesId) {
     const sortedItems = typeof sortBookList === "function" ? sortBookList(sItems) : sItems;
 
     const volumesHtml = sortedItems.map((b) => `
-        <div class="series-modal-item${detailOfflineItemClass(b)}" onclick="${catalogueItemClickHandler(b)}">
+        <div class="series-modal-item${detailOfflineItemClass(b)}" role="button" tabindex="0" aria-label="${escapeAttr(b.title)}を表示" onclick="${catalogueItemClickHandler(b)}" onkeydown="if(event.target===this&&(event.key==='Enter'||event.key===' ')){event.preventDefault();this.click();}">
             ${
                 b.cover_url
                     ? `<img class="book-cover" src="/images/${escapeAttr(b.cover_url)}" alt="" loading="lazy">`
@@ -175,7 +216,7 @@ function showSeriesModal(seriesId) {
         <div class="series-modal-grid">${volumesHtml}</div>
     `;
 
-    overlayEl.classList.remove("hidden");
+    openDetailOverlay();
     activeDetailRefresh = () => showSeriesModal(seriesId);
 }
 
@@ -373,7 +414,7 @@ function renderDetail(book, copies, currentSeries, currentGrandSeries, tracks) {
         onChange: (val) => assignGrandSeries(book.id, val),
     });
 
-    overlayEl.classList.remove("hidden");
+    openDetailOverlay();
 }
 
 function closeDetail(e) {
@@ -383,6 +424,11 @@ function closeDetail(e) {
     detailRevision += 1;
     activeDetailRefresh = null;
     overlayEl.classList.add("hidden");
+    if (detailPreviousFocus && typeof detailPreviousFocus.focus === "function"
+        && document.contains(detailPreviousFocus)) {
+        detailPreviousFocus.focus();
+    }
+    detailPreviousFocus = null;
 }
 
 async function assignSeries(bookId, value) {
@@ -601,7 +647,7 @@ function renderCdDetail(cd, currentSeries, tracks) {
         onChange: (val) => assignCdGrandSeries(cd.originalId, val),
     });
 
-    overlayEl.classList.remove("hidden");
+    openDetailOverlay();
 }
 
 async function assignCdSeries(cdId, value) {
