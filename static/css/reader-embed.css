@@ -22,8 +22,8 @@
     align-self: center;
     padding: 0.5rem 1rem;
     border-radius: 0.5rem;
-    background: var(--color-bg-body, #101216);
-    color: var(--color-text, #e8e8e8);
+    background: var(--color-bg-body);
+    color: var(--color-text-primary);
     z-index: 1;
 }
 
@@ -49,8 +49,8 @@
     justify-content: center;
     gap: 0.75rem;
     padding: 1.5rem;
-    background: var(--color-bg-body, #101216);
-    color: var(--color-text, #e8e8e8);
+    background: var(--color-bg-body);
+    color: var(--color-text-primary);
     text-align: center;
 }
 

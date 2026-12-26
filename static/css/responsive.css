@@ -404,7 +404,7 @@ html[data-compact="true"] .edit-actions {
     justify-content: center;
 }
 
-html[data-compact="true"] .detail-meta {
+html[data-compact="true"] .detail-meta-list {
     grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
 }
 

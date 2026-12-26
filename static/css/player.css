@@ -382,8 +382,8 @@ body.player-mini-active #app {
     transform: translateY(-50%);
 }
 
-#btn-prev-album .player-albumnav-chevron { left: -0.15rem; }
-#btn-next-album .player-albumnav-chevron { right: -0.15rem; }
+.player-albumnav[data-act="prev-album"] .player-albumnav-chevron { left: -0.15rem; }
+.player-albumnav[data-act="next-album"] .player-albumnav-chevron { right: -0.15rem; }
 
 /* ---------- 音量 ---------- */
 .player-volume {
@@ -421,7 +421,7 @@ body.player-mini-active #app {
 
 .player-volume-native-note {
     font-size: 0.78rem;
-    color: var(--color-text-muted, rgba(255, 255, 255, 0.68));
+    color: var(--color-text-dim);
     white-space: nowrap;
 }
 

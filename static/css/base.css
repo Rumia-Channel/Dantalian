@@ -41,6 +41,7 @@
     --color-success: #4cc38a;
     --color-success-hover: #6fd9a6;
     --color-success-alpha: rgba(76, 195, 138, 0.15);
+    --color-success-alpha-border: rgba(76, 195, 138, 0.42);
     --color-warning: #ff9800;
     --color-warning-alpha: rgba(255, 152, 0, 0.15);
     --color-warning-alpha-faint: rgba(255, 152, 0, 0.08);
@@ -173,6 +174,7 @@ html[data-theme="light"] {
     --color-success: #1c8f56;
     --color-success-hover: #157a49;
     --color-success-alpha: rgba(28, 143, 86, 0.13);
+    --color-success-alpha-border: rgba(28, 143, 86, 0.42);
 
     --color-warning: #b26a00;
     --color-warning-alpha: rgba(209, 134, 0, 0.14);
@@ -617,6 +619,39 @@ input[type="number"]::-webkit-outer-spin-button {
 .btn-outline-danger:hover {
     background: var(--color-danger);
     color: var(--color-on-primary);
+}
+
+.btn-outline-primary {
+    background: transparent;
+    border: 0.0625rem solid var(--color-primary);
+    color: var(--color-primary-hover);
+}
+
+.btn-outline-primary:hover {
+    background: var(--color-primary);
+    color: var(--color-on-primary);
+}
+
+.btn-outline-warning {
+    background: transparent;
+    border: 0.0625rem solid var(--color-warning);
+    color: var(--color-warning);
+}
+
+.btn-outline-warning:hover {
+    background: var(--color-warning);
+    color: var(--color-on-accent);
+}
+
+.btn-outline-success {
+    background: transparent;
+    border: 0.0625rem solid var(--color-success);
+    color: var(--color-success);
+}
+
+.btn-outline-success:hover {
+    background: var(--color-success);
+    color: var(--color-on-accent);
 }
 
 .btn-ghost {
