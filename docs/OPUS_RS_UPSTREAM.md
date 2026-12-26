@@ -46,6 +46,8 @@
 
 ローカル環境: Windows、Rust 1.100.1（release benchmark）/ cargo test debug、ffmpeg 9.1 full build（`libopus` encoder/decoder を含む）。CI の Rust は 1.96.0 固定、Linux で検証されます。
 
+CI への影響: 新規ランタイム依存 `fearless_simd` により、Linux amd64/arm64 のネイティブビルドと wasm32-unknown-unknown の audio-codec チェックが対象になります。ローカルでは後者の wasm32 チェックまで通過を確認しています。
+
 ### 自動テスト（`src/audio_codec.rs`）
 
 `cargo test --locked --features native --lib audio_codec:: -- --test-threads=1`: **18 passed / 0 failed**（82.50s）。既存 12 テスト（AAC/ffmpeg 往復・AAC flush/レート・ビットレート・Opus pre-skip・自己デコード・切り詰め FLAC・ファイルストリーミング・ビットレート差）＋新規 6 テスト:

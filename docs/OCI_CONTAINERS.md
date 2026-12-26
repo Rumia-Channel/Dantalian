@@ -38,28 +38,30 @@ Server プロファイル向けの 2 つの OCI イメージ（サーバー本�
 
 [`.github/workflows/oci.yml`](../.github/workflows/oci.yml) は独立したワークフローで、`build.yml`（Worker デプロイの正規パイプライン）は置き換えません。本番シークレットは使いません（GHCR へのプッシュは自動発行の `GITHUB_TOKEN` を使用します）。
 
-構成:
+構成（変更種別ごとの実行範囲・dedupe・実測の詳細は [CI_OPTIMIZATION.md](CI_OPTIMIZATION.md)）:
 
 | ジョブ | 内容 |
 | --- | --- |
-| `bibi` | 固定ピン（[`bibi.lock.json`](../bibi.lock.json)）で Bibi をビルド・検証し、成果物を各ジョブへ渡します（サーバーイメージが `static/` を同梱するため）。検証済み `static/vendor/bibi` は lock・インポートスクリプトのハッシュで `actions/cache` に保存し、次回はビルドを省略します |
-| `verify` | 汎用 Quadlet サンプルの静的検証、フォーマットチェック、clippy（警告で落とさない）、Native テスト、フロントエンドテスト、Worker 単体回帰。`Swatinem/rust-cache` で Cargo のビルド成果物を再利用します |
-| `smoke` | amd64 イメージをローカルビルドし、[`scripts/smoke_oci.sh`](../scripts/smoke_oci.sh) でイメージの非 root 所有権（uid/gid 10001）、`/work` の新規 named volume 書き込み、起動・プローブ・Processor `--healthcheck` を確認します（throwaway な Local プロファイル＋一時トークン。Wasabi・本番秘密情報には触れません） |
-| `publish-build` | `needs: [bibi, verify, smoke]`。両イメージを **ネイティブ runner でアーキテクチャ別に** ビルドし（amd64: `ubuntu-24.04`、arm64: `ubuntu-24.04-arm`。QEMU によるクロスビルドはしません）、単一アーキのイメージを digest で GHCR へ push します。pull request では実行しません |
-| `publish-manifest` | `publish-build` の両アーキ digest を集め、`docker buildx imagetools create` でマルチアーキ index を作成してタグを付けます（タグ: `sha-<8hex>`、`develop`／`stable`、リリースタグ）。pull request では実行しません |
+| `changes` | 変更ファイルを [change_scope.py](../.github/scripts/change_scope.py) で分類し、CI 構造テストを実行。PR トリガーは無条件で aggregator を常に報告します |
+| `bibi` | 固定ピン（[bibi.lock.json](../bibi.lock.json)）で Bibi をビルド・検証し、server smoke/publish 用に成果物を渡します（稼働時のみ）。`bibi-reader-v2` キャッシュは lock・scripts/bibi・import・fonts・epub-cache・static/js・reader-player.css をキーに含みます |
+| `verify-frontend` | `test:spa`、container 型チェック、Worker 純 Node 単体回帰。frontend/Bibi/full のとき実行 |
+| `verify-rust` | root/worker の fmt、clippy（警告で落とさない）、wasm32 audio-codec check、Native テスト。native/processor/共通 Rust/full のとき実行。`Swatinem/rust-cache@v2` で再利用 |
+| `quadlet` / `docs` | Quadlet サンプル静的検証／Markdown リンク検証。docs・サンプルのみの変更では静的検証だけが走ります |
+| `smoke-server` | Bibi に依存し、server amd64 イメージをローカルビルドして [smoke_oci.sh](../scripts/smoke_oci.sh)（`SMOKE_ONLY=server`）で検証 |
+| `smoke-processor` | Bibi・verify に依存せず、processor amd64 イメージをローカルビルドして `SMOKE_ONLY=processor` で検証 |
+| `publish-server` / `publish-processor` | **push イベント時のみ**。各イメージを amd64/arm64 のネイティブ runner でビルドし、単一アーキ digest を GHCR へ push。server は bibi/smoke-server/関連 verify、processor は smoke-processor/verify-rust の成功後に限定（processor は Bibi 不要） |
+| `publish-manifest-server` / `publish-manifest-processor` | 各イメージの両アーキ digest を集め `docker buildx imagetools create` で index を作成（タグ: `sha-<8hex>`、`develop`／`stable`、リリースタグ） |
+| `ci-result`（`OCI CI result`） | `always()` の集約チェック。failure/cancelled でのみ失敗、意図的 skip は成功 |
 
-トリガー: `develop` / `master` への push、`v*` タグ、pull request（ビルド・検証・スモークまで）、手動実行（workflow_dispatch）。
+トリガー: `develop` / `master` への push、`v*` タグ、pull request、手動実行（workflow_dispatch）。手動実行は全検証を走らせますが publish しません。変更種別ごとの実行範囲（docs/サンプルはビルドなし、frontend は server のみ、processor は processor のみ等）は [CI_OPTIMIZATION.md](CI_OPTIMIZATION.md) を参照してください。
 
 ### ビルドキャッシュと高速化
 
-- **クリティカルパスの並列化**: `verify` は Bibi 成果物を必要としないため `bibi` と並列に実行し、`smoke` も `bibi` だけに依存して `verify` と並行します。`publish-build` は全検証完了後に 2 アーキをネイティブ並列ビルドします。
-- **QEMU を廃止し、アーキテクチャ別ネイティブビルド**: 以前は 1 ジョブで `linux/amd64,linux/arm64` を QEMU エミュレーションでビルドしていたため arm64 の Rust コンパイルが極端に遅くなりました。現在は `publish-build` が 4 つのネイティブジョブ（2 イメージ × 2 アーキ）に分かれ、`publish-manifest` が digest を束ねます。
-- **Dockerfile の依存クレートキャッシュ層**: builder は先に `Cargo.toml` / `Cargo.lock` とプレースホルダのソースだけをコピーして外部クレートを release ビルドし、その後に実ソースをコピーしてローカルクレートだけを再ビルドします。ソース変更時に全依存を再コンパイルしません。
-- **BuildKit GHA レイヤーキャッシュ**: `smoke` は amd64 ビルドを scope `dantalian-amd64` / `dantalian-audio-processor-amd64` に保存し、`publish-build` の amd64 はそれを復元します。arm64 は `-arm64` scope に保存し、次回以降のビルドで再利用します。
-- **Bibi / Rust キャッシュ**: 上表のとおり `bibi` の検証済み成果物と `verify` の Cargo 成果物をキャッシュします。`build.yml` では固定バージョンの `cargo-about` / `worker-build` / `wasm-bindgen-cli` バイナリもキャッシュします。
-- **実測（2026-12-25、GitHub Actions のジョブ時刻から算出）**: 以前は arm64 を QEMU でクロスビルドしていたため、`publish` が 80 分超進行中でも完了しませんでした。ネイティブ化後の run `51749678987`（`f281bf0`）では、キャッシュが無い状態の Bibi ビルドが 6 分 04 秒、Rust の `verify` が 5 分 56 秒で並列に完了しました（この run の smoke はプレースホルダ修正前の失敗）。修正後の run `51751195434`（`f78d1e5`）は全体 **20 分 39 秒**で成功: Bibi はキャッシュヒットで 17 秒、`verify` はキャッシュヒットで 1 分 59 秒、`smoke` は 2 イメージの初回 Docker ビルドを含む 13 分 33 秒、`publish-build` は amd64 が smoke の GHA キャッシュを復元して約 1 分 13 秒／1 分 30 秒、ネイティブ arm64 が初回約 5 分 48 秒／6 分 10 秒、マニフェスト作成が 15〜21 秒でした。
-- **キャッシュヒット時**: 続くドキュメントのみの push（run `51754133076`、`5da09d7`）では全体 **6 分 19 秒**で成功し、Bibi 13 秒、`verify` 2 分 14 秒、`smoke` 3 分 10 秒、ネイティブ arm64 約 1 分 50 秒〜2 分 01 秒、amd64 約 1 分 28 秒〜1 分 37 秒、マニフェスト約 15〜22 秒でした。ソース変更時の短縮幅は変更内容・キャッシュ容量・初回ビルドかどうかで変わります（この数値は将来の実行時間を保証するものではありません）。
-- **注意**: 現行の `publish-build` は provenance / SBOM 添付を行いません（両アーキの index を別ジョブで作る構成のため。必要なら別途 attestation 手順を追加してください）。
+- QEMU を廃止し、arm64 は `ubuntu-24.04-arm` のネイティブ runner でビルド（amd64 は `ubuntu-24.04`）。amd64/arm64 並列、smoke の GHA BuildKit キャッシュを publish が再利用します。
+- Dockerfile の依存クレートキャッシュ層（プレースホルダ → 実ソース `touch` 再ビルド）を維持し、`COPY . .` をビルド入力の明示 COPY に置換しました（docs/tests/worker の変更でローカルクレートのキャッシュが無効化されない）。
+- Bibi キャッシュキーを v2（host JS/CSS を含む）に修正し、build.yml にも導入。Rust キャッシュ・固定版 Cargo ツールのキャッシュも維持しています。
+- 2026-12-25 の旧構成での実測: run `51751195434` が 20 分 39 秒（cold smoke/arm64 を含む）、ドキュメントのみの run `51754133076` は旧構成のままフル実行され 6 分 19 秒でした（[CI_OPTIMIZATION.md](CI_OPTIMIZATION.md) §4）。新構成の実測は同節に追記します。
+- 新しいネイティブ digest 分割方式では provenance / SBOM を付与していません。必要なら別途 attestation 手順を追加してください。
 
 ### ローカルビルド
 

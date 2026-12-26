@@ -12,6 +12,8 @@
 #   SMOKE_API_TOKEN    bearer token for the local-profile server (default: generated)
 #   SMOKE_PORT         host loopback port for the server (default: 13000)
 #   SMOKE_TIMEOUT      seconds to wait for /healthz (default: 60)
+#   SMOKE_ONLY         all (default) | server | processor: run only the
+#                      selected image's checks (CI smoke split jobs).
 #
 # The server is exercised with DANTALIAN_PROFILE=local and a throwaway token on
 # a throwaway volume: no Wasabi/S3 and no production secrets are involved.
@@ -40,6 +42,11 @@ command -v curl >/dev/null 2>&1 || { echo "smoke: curl is required on the host" 
 RUN_ID="dantalian-smoke-$$"
 VOLUME_NAME="${RUN_ID}-data"
 WORK_VOLUME_NAME="${RUN_ID}-audio-tmp"
+SMOKE_ONLY="${SMOKE_ONLY:-all}"
+case "$SMOKE_ONLY" in
+  server|processor|all) ;;
+  *) echo "smoke: SMOKE_ONLY must be server, processor or all (got: $SMOKE_ONLY)" >&2; exit 2 ;;
+esac
 
 cleanup() {
   "$ENGINE" rm -f "$RUN_ID" "${RUN_ID}-proc-health" >/dev/null 2>&1 || true
@@ -61,6 +68,7 @@ http_status() { # url [auth-header]
 echo "smoke: engine=$ENGINE server=$DANTALIAN_IMAGE processor=$PROCESSOR_IMAGE"
 
 # --- Image filesystem contract: non-root uid/gid 10001 owns writable dirs ---
+if [ "$SMOKE_ONLY" != "processor" ]; then
 "$ENGINE" run --rm --entrypoint /bin/sh "$DANTALIAN_IMAGE" -c '
   test "$(id -u):$(id -g)" = "10001:10001" &&
   for d in /data /cache /config; do
@@ -69,6 +77,9 @@ echo "smoke: engine=$ENGINE server=$DANTALIAN_IMAGE processor=$PROCESSOR_IMAGE"
   done
 ' || fail "server image must run as 10001 and own writable /data /cache /config"
 pass "server image: uid/gid 10001 owns /data /cache /config"
+fi
+
+if [ "$SMOKE_ONLY" != "server" ]; then
 
 "$ENGINE" run --rm --entrypoint /bin/sh "$PROCESSOR_IMAGE" -c '
   test "$(id -u):$(id -g)" = "10001:10001" &&
@@ -110,6 +121,9 @@ else
   fail "audio_processor --healthcheck rejected a fresh health file"
 fi
 "$ENGINE" rm -f "${RUN_ID}-proc-health" >/dev/null 2>&1 || true
+fi
+
+if [ "$SMOKE_ONLY" != "processor" ]; then
 
 # --- Server: local profile + throwaway token on a throwaway volume ---
 "$ENGINE" volume create "$VOLUME_NAME" >/dev/null
@@ -151,9 +165,10 @@ esac
 auth_status="$(http_status "${BASE_URL}/api/system/status" "$SMOKE_API_TOKEN")"
 [ "$auth_status" = "200" ] || fail "/api/system/status with token -> $auth_status (expected 200)"
 pass "/api/system/status with bearer token -> 200"
+fi
 
 # --- Optional: processor ONCE against a caller-provided API ---
-if [ -n "${SMOKE_PROCESSOR_ONCE_URL:-}" ]; then
+if [ "$SMOKE_ONLY" != "server" ] && [ -n "${SMOKE_PROCESSOR_ONCE_URL:-}" ]; then
   set +e
   timeout 30 "$ENGINE" run --rm \
     -e DANTALIAN_INTERNAL_API_URL="$SMOKE_PROCESSOR_ONCE_URL" \

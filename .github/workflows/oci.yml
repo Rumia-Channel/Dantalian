@@ -28,6 +28,63 @@ env:
   RUST_VERSION: "1.96.0"
 
 jobs:
+  # Classify changed files once; every other job gates on these outputs.
+  # PR triggers stay unconditional (no workflow-level paths filter), so the
+  # required aggregator check (ci-result, "OCI CI result") always reports.
+  # Classifier: .github/scripts/change_scope.py (unknown/tag/dispatch => full).
+  # Publish jobs additionally require github.event_name == 'push', so manual
+  # dispatch (e.g. update-opus-rs validation) never pushes to GHCR.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      full: ${{ steps.scope.outputs.full }}
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+      samples_only: ${{ steps.scope.outputs.samples_only }}
+      deploy_relevant: ${{ steps.scope.outputs.deploy_relevant }}
+      deploy_ref: ${{ steps.scope.outputs.deploy_ref }}
+      bibi: ${{ steps.scope.outputs.bibi }}
+      quadlet: ${{ steps.scope.outputs.quadlet }}
+      frontend: ${{ steps.scope.outputs.frontend }}
+      native: ${{ steps.scope.outputs.native }}
+      worker: ${{ steps.scope.outputs.worker }}
+      processor: ${{ steps.scope.outputs.processor }}
+      rust_common: ${{ steps.scope.outputs.rust_common }}
+      docker: ${{ steps.scope.outputs.docker }}
+      run_build_bibi: ${{ steps.scope.outputs.run_build_bibi }}
+      run_build_native: ${{ steps.scope.outputs.run_build_native }}
+      run_build_audio: ${{ steps.scope.outputs.run_build_audio }}
+      run_build_worker: ${{ steps.scope.outputs.run_build_worker }}
+      run_build_processor_image: ${{ steps.scope.outputs.run_build_processor_image }}
+      run_deploy: ${{ steps.scope.outputs.run_deploy }}
+      run_quadlet: ${{ steps.scope.outputs.run_quadlet }}
+      run_docs_checks: ${{ steps.scope.outputs.run_docs_checks }}
+      run_oci_verify_frontend: ${{ steps.scope.outputs.run_oci_verify_frontend }}
+      run_oci_verify_rust: ${{ steps.scope.outputs.run_oci_verify_rust }}
+      run_oci_smoke_server: ${{ steps.scope.outputs.run_oci_smoke_server }}
+      run_oci_smoke_processor: ${{ steps.scope.outputs.run_oci_smoke_processor }}
+      run_oci_publish_server: ${{ steps.scope.outputs.run_oci_publish_server }}
+      run_oci_publish_processor: ${{ steps.scope.outputs.run_oci_publish_processor }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Classify changed files
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 .github/scripts/change_scope.py --repo . --event-name "$EVENT_NAME" --ref "$REF" --before "$BEFORE" --after "$AFTER" --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA"
+      - name: Validate CI structure and classifier
+        run: |
+          python3 scripts/test_change_scope.py
+          python3 scripts/test_ci_workflows.py
+          python3 scripts/test_check_docs_links.py
+
   # --- Verified Bibi reader -------------------------------------------------
   # Mirrors the `bibi` job in build.yml: the main server image embeds/serves
   # static/, and static/vendor/bibi/ is generated (gitignored), so the image
@@ -35,6 +92,8 @@ jobs:
   bibi:
     name: Build verified Bibi reader
     runs-on: ubuntu-24.04
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.run_oci_smoke_server == 'true' || needs.changes.outputs.run_oci_publish_server == 'true') }}
     steps:
       - uses: actions/checkout@v5
       - name: Read Bibi source pin
@@ -57,7 +116,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: static/vendor/bibi
-          key: bibi-reader-v1-${{ runner.os }}-${{ hashFiles('bibi.lock.json', 'scripts/import_bibi.mjs', 'scripts/install_ci_fonts.mjs') }}
+          key: bibi-reader-v2-${{ runner.os }}-${{ hashFiles('bibi.lock.json', 'scripts/bibi/**', 'scripts/import_bibi.mjs', 'scripts/install_ci_fonts.mjs', 'scripts/epub-cache/**', 'static/js/**', 'static/css/reader-player.css') }}
       - name: Check out pinned Bibi
         if: steps.bibi-cache.outputs.cache-hit != 'true'
         uses: actions/checkout@v5
@@ -102,16 +161,18 @@ jobs:
           if-no-files-found: error
 
   # --- Verify: format, clippy, native tests, frontend tests ----------------
-  verify:
-    name: Verify (fmt / clippy / native / frontend)
+  verify-frontend:
+    name: Verify frontend
     runs-on: ubuntu-latest
-    # Run in parallel with the Bibi build. Bibi artifact integrity is verified
-    # inside the bibi job and again by consumers; these Rust/JS unit tests do
-    # not read the generated reader files.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.frontend == 'true' || needs.changes.outputs.full == 'true') }}
+    # Runs in parallel with the Bibi build. Bibi artifact integrity is verified
+    # inside the bibi job and again by consumers; these JS unit tests do not
+    # read the generated reader files. (The former single "Verify" job was
+    # split into verify-frontend + verify-rust; the "OCI CI result" aggregator
+    # is the required check.)
     steps:
       - uses: actions/checkout@v5
-      - name: Validate generic Quadlet examples (static)
-        run: bash scripts/test_quadlet_examples.sh --static
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -133,6 +194,13 @@ jobs:
             tests/player_volume_unit.mjs tests/audio_source_selection_unit.mjs \
             tests/data_freshness_unit.mjs
         working-directory: worker
+  verify-rust:
+    name: Verify Rust
+    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.run_oci_verify_rust == 'true' }}
+    steps:
+      - uses: actions/checkout@v5
       - name: Set up Rust
         run: |
           rustup toolchain install ${{ env.RUST_VERSION }} --profile minimal
@@ -160,13 +228,32 @@ jobs:
       - name: Test native target (incl. audio processor & migration)
         run: cargo test --locked --features native --no-fail-fast
 
+  quadlet:
+    name: Validate Quadlet examples
+    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.run_quadlet == 'true' }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: bash scripts/test_quadlet_examples.sh --static
+
+  docs:
+    name: Check documentation links
+    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.run_docs_checks == 'true' }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 scripts/check_docs_links.py
+
   # --- Smoke: build amd64 images locally and exercise them ------------------
-  smoke:
-    name: Smoke test OCI images (amd64)
+  smoke-server:
+    name: Smoke test server image (amd64)
     runs-on: ubuntu-latest
     # Does not need verify; smoke and verify run in parallel after Bibi so the
     # publish critical path is shorter.
-    needs: [bibi]
+    needs: [changes, bibi]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.run_oci_smoke_server == 'true' && needs.bibi.result == 'success' }}
     steps:
       - uses: actions/checkout@v5
       - name: Download verified Bibi reader
@@ -188,6 +275,25 @@ jobs:
             IMAGE_REVISION=${{ github.sha }}
           cache-from: type=gha,scope=dantalian-amd64
           cache-to: type=gha,mode=max,scope=dantalian-amd64
+      - name: Smoke test server image
+        env:
+          CONTAINER_ENGINE: docker
+          SMOKE_ONLY: server
+          DANTALIAN_IMAGE: dantalian:smoke
+          PROCESSOR_IMAGE: dantalian-audio-processor:smoke
+        run: bash scripts/smoke_oci.sh
+
+  # Processor smoke does not need the Bibi artifact (the processor image
+  # builder only hashes static/ paths optionally) and does not wait for
+  # verify; publish gates on both verify and this smoke result.
+  smoke-processor:
+    name: Smoke test audio-processor image (amd64)
+    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.run_oci_smoke_processor == 'true' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
       - name: Build audio processor image (amd64, load only)
         uses: docker/build-push-action@v6
         with:
@@ -202,9 +308,10 @@ jobs:
             IMAGE_REVISION=${{ github.sha }}
           cache-from: type=gha,scope=dantalian-audio-processor-amd64
           cache-to: type=gha,mode=max,scope=dantalian-audio-processor-amd64
-      - name: Smoke test images
+      - name: Smoke test audio-processor image
         env:
           CONTAINER_ENGINE: docker
+          SMOKE_ONLY: processor
           DANTALIAN_IMAGE: dantalian:smoke
           PROCESSOR_IMAGE: dantalian-audio-processor:smoke
         run: bash scripts/smoke_oci.sh
@@ -215,11 +322,11 @@ jobs:
   # arm64 builds publish their own GHA cache for subsequent runs. Single-arch
   # images are pushed by digest and merged into the multi-arch index below.
   # This keeps Rust builds fast without sacrificing arm64 support.
-  publish-build:
-    name: Build ${{ matrix.image_key }} (${{ matrix.arch }}) by digest
-    if: github.event_name != 'pull_request'
+  publish-server:
+    name: Build server (${{ matrix.arch }}) by digest
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.changes.result == 'success' && needs.changes.outputs.run_oci_publish_server == 'true' && needs.bibi.result == 'success' && needs['smoke-server'].result == 'success' && (needs['verify-frontend'].result == 'success' || needs['verify-frontend'].result == 'skipped') && (needs['verify-rust'].result == 'success' || needs['verify-rust'].result == 'skipped') }}
     runs-on: ${{ matrix.runner }}
-    needs: [bibi, verify, smoke]
+    needs: [changes, bibi, verify-frontend, verify-rust, smoke-server]
     permissions:
       contents: read
       packages: write
@@ -236,15 +343,6 @@ jobs:
             processor_source: ""
             cache_from: type=gha,scope=dantalian-amd64
             cache_to: ""
-          - arch: amd64
-            platform: linux/amd64
-            runner: ubuntu-24.04
-            image_key: audio-processor
-            image_name: ghcr.io/rumia-channel/dantalian-audio-processor
-            file: ./container/Dockerfile
-            processor_source: builder
-            cache_from: type=gha,scope=dantalian-audio-processor-amd64
-            cache_to: ""
           - arch: arm64
             platform: linux/arm64
             runner: ubuntu-24.04-arm
@@ -254,15 +352,6 @@ jobs:
             processor_source: ""
             cache_from: type=gha,scope=dantalian-arm64
             cache_to: type=gha,mode=max,scope=dantalian-arm64
-          - arch: arm64
-            platform: linux/arm64
-            runner: ubuntu-24.04-arm
-            image_key: audio-processor
-            image_name: ghcr.io/rumia-channel/dantalian-audio-processor
-            file: ./container/Dockerfile
-            processor_source: builder
-            cache_from: type=gha,scope=dantalian-audio-processor-arm64
-            cache_to: type=gha,mode=max,scope=dantalian-audio-processor-arm64
     steps:
       - uses: actions/checkout@v5
       - name: Download verified Bibi reader
@@ -316,11 +405,89 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  publish-manifest:
-    name: Publish ${{ matrix.image_key }} multi-arch manifest
-    if: github.event_name != 'pull_request'
+  publish-processor:
+    name: Build audio-processor (${{ matrix.arch }}) by digest
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.changes.result == 'success' && needs.changes.outputs.run_oci_publish_processor == 'true' && needs['smoke-processor'].result == 'success' && needs['verify-rust'].result == 'success' && (needs['verify-frontend'].result == 'success' || needs['verify-frontend'].result == 'skipped') }}
+    runs-on: ${{ matrix.runner }}
+    needs: [changes, verify-frontend, verify-rust, smoke-processor]
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+            image_key: audio-processor
+            image_name: ghcr.io/rumia-channel/dantalian-audio-processor
+            file: ./container/Dockerfile
+            processor_source: builder
+            cache_from: type=gha,scope=dantalian-audio-processor-amd64
+            cache_to: ""
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            image_key: audio-processor
+            image_name: ghcr.io/rumia-channel/dantalian-audio-processor
+            file: ./container/Dockerfile
+            processor_source: builder
+            cache_from: type=gha,scope=dantalian-audio-processor-arm64
+            cache_to: type=gha,mode=max,scope=dantalian-audio-processor-arm64
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compute short SHA (8 hex)
+        id: short_sha
+        run: echo "value=${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
+      - name: Image metadata (version label only; tags applied to the index)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ matrix.image_name }}
+          tags: |
+            type=raw,value=sha-${{ steps.short_sha.outputs.value }}
+      - name: Build and push single-architecture digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ matrix.image_name }},push-by-digest=true,name-canonical=true,push=true
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            IMAGE_VERSION=${{ steps.meta.outputs.version }}
+            IMAGE_REVISION=${{ github.sha }}
+            PROCESSOR_SOURCE=${{ matrix.processor_source }}
+          cache-from: ${{ matrix.cache_from }}
+          cache-to: ${{ matrix.cache_to }}
+          provenance: false
+          sbom: false
+      - name: Export image digest
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          echo "${{ matrix.image_name }}@${{ steps.build.outputs.digest }}" > "$RUNNER_TEMP/digests/${{ matrix.image_key }}-${{ matrix.arch }}"
+      - name: Upload image digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: dx-${{ matrix.image_key }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/${{ matrix.image_key }}-${{ matrix.arch }}
+          retention-days: 1
+          if-no-files-found: error
+
+  publish-manifest-server:
+    name: Publish server multi-arch manifest
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.changes.result == 'success' && needs.changes.outputs.run_oci_publish_server == 'true' && needs['publish-server'].result == 'success' }}
     runs-on: ubuntu-24.04
-    needs: [publish-build]
+    needs: [changes, publish-server]
     permissions:
       contents: read
       packages: write
@@ -330,6 +497,64 @@ jobs:
         include:
           - image_key: dantalian
             image_name: ghcr.io/rumia-channel/dantalian
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download architecture digests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dx-${{ matrix.image_key }}-*
+          path: digests
+          merge-multiple: true
+      - name: Compute short SHA (8 hex)
+        id: short_sha
+        run: echo "value=${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
+      - name: Image metadata and tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ matrix.image_name }}
+          tags: |
+            type=raw,value=sha-${{ steps.short_sha.outputs.value }}
+            type=raw,value=develop,enable=${{ github.ref == 'refs/heads/develop' }}
+            type=raw,value=stable,enable=${{ github.ref == 'refs/heads/master' }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - name: Create and push multi-arch manifest
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          mapfile -t refs < <(cat digests/*)
+          if [ "${#refs[@]}" -ne 2 ]; then
+            echo "expected exactly two architecture digests, got ${#refs[@]}" >&2
+            cat digests/* >&2
+            exit 1
+          fi
+          args=()
+          while IFS= read -r tag; do
+            [ -n "$tag" ] && args+=("-t" "$tag")
+          done <<< "$TAGS"
+          args+=("${refs[@]}")
+          printf 'Creating manifest with refs: %s\n' "${refs[*]}"
+          docker buildx imagetools create "${args[@]}"
+
+  publish-manifest-processor:
+    name: Publish audio-processor multi-arch manifest
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.changes.result == 'success' && needs.changes.outputs.run_oci_publish_processor == 'true' && needs['publish-processor'].result == 'success' }}
+    runs-on: ubuntu-24.04
+    needs: [changes, publish-processor]
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
           - image_key: audio-processor
             image_name: ghcr.io/rumia-channel/dantalian-audio-processor
     steps:
@@ -377,3 +602,53 @@ jobs:
           args+=("${refs[@]}")
           printf 'Creating manifest with refs: %s\n' "${refs[*]}"
           docker buildx imagetools create "${args[@]}"
+
+  # Required-check aggregator: succeeds when every needed job either
+  # succeeded or was intentionally skipped by the change classifier, and
+  # fails iff any needed job failed or was cancelled (or changes failed).
+  # Register "OCI CI result" as the required status check; individual job
+  # names are kept stable for visibility but need not be required.
+  ci-result:
+    name: OCI CI result
+    if: always()
+    needs: [changes, bibi, quadlet, docs, verify-frontend, verify-rust, smoke-server, smoke-processor, publish-server, publish-manifest-server, publish-processor, publish-manifest-processor]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check needed job results
+        env:
+          RESULT_CHANGES: ${{ needs.changes.result }}
+          RESULT_BIBI: ${{ needs.bibi.result }}
+          RESULT_QUADLET: ${{ needs.quadlet.result }}
+          RESULT_DOCS: ${{ needs.docs.result }}
+          RESULT_VERIFY_FRONTEND: ${{ needs['verify-frontend'].result }}
+          RESULT_VERIFY_RUST: ${{ needs['verify-rust'].result }}
+          RESULT_SMOKE_SERVER: ${{ needs['smoke-server'].result }}
+          RESULT_SMOKE_PROCESSOR: ${{ needs['smoke-processor'].result }}
+          RESULT_PUBLISH_SERVER: ${{ needs['publish-server'].result }}
+          RESULT_PUBLISH_MANIFEST_SERVER: ${{ needs['publish-manifest-server'].result }}
+          RESULT_PUBLISH_PROCESSOR: ${{ needs['publish-processor'].result }}
+          RESULT_PUBLISH_MANIFEST_PROCESSOR: ${{ needs['publish-manifest-processor'].result }}
+        run: |
+          fail=0
+          check() {
+            case "$2" in
+              failure|cancelled) echo "::error::job $1 finished with $2"; fail=1 ;;
+            esac
+          }
+          check changes "$RESULT_CHANGES"
+          check bibi "$RESULT_BIBI"
+          check quadlet "$RESULT_QUADLET"
+          check docs "$RESULT_DOCS"
+          check verify-frontend "$RESULT_VERIFY_FRONTEND"
+          check verify-rust "$RESULT_VERIFY_RUST"
+          check smoke-server "$RESULT_SMOKE_SERVER"
+          check smoke-processor "$RESULT_SMOKE_PROCESSOR"
+          check publish-server "$RESULT_PUBLISH_SERVER"
+          check publish-manifest-server "$RESULT_PUBLISH_MANIFEST_SERVER"
+          check publish-processor "$RESULT_PUBLISH_PROCESSOR"
+          check publish-manifest-processor "$RESULT_PUBLISH_MANIFEST_PROCESSOR"
+          if [ "$RESULT_CHANGES" != "success" ]; then
+            echo "::error::changes job did not succeed (result: $RESULT_CHANGES)"
+            fail=1
+          fi
+          exit "$fail"

@@ -1,14 +1,100 @@
 name: build
 
 on:
+  # Feature-branch pushes run change-scoped validation when no PR is open;
+  # an open PR for the same branch is detected below so push+PR runs are not
+  # duplicated. develop/master/tag pushes are deploy refs and never deduped.
   push:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+  pull-requests: read
+
+# Serialize runs per ref. Only PR runs are cancelled when superseded; push
+# runs (including develop deploys, master staging, and v* production
+# releases) are never cancelled mid-run by a newer run.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  # Classify changed files once; every other job gates on these outputs.
+  # PR triggers stay unconditional (no workflow-level paths filter), so the
+  # required aggregator check (ci-result, "Build CI result") always reports.
+  # Classifier: .github/scripts/change_scope.py (unknown/tag/dispatch => full).
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      full: ${{ steps.scope.outputs.full }}
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+      samples_only: ${{ steps.scope.outputs.samples_only }}
+      deploy_relevant: ${{ steps.scope.outputs.deploy_relevant }}
+      deploy_ref: ${{ steps.scope.outputs.deploy_ref }}
+      bibi: ${{ steps.scope.outputs.bibi }}
+      quadlet: ${{ steps.scope.outputs.quadlet }}
+      frontend: ${{ steps.scope.outputs.frontend }}
+      native: ${{ steps.scope.outputs.native }}
+      worker: ${{ steps.scope.outputs.worker }}
+      processor: ${{ steps.scope.outputs.processor }}
+      rust_common: ${{ steps.scope.outputs.rust_common }}
+      docker: ${{ steps.scope.outputs.docker }}
+      run_build_bibi: ${{ steps.scope.outputs.run_build_bibi }}
+      run_build_native: ${{ steps.scope.outputs.run_build_native }}
+      run_build_audio: ${{ steps.scope.outputs.run_build_audio }}
+      run_build_worker: ${{ steps.scope.outputs.run_build_worker }}
+      run_build_processor_image: ${{ steps.scope.outputs.run_build_processor_image }}
+      run_deploy: ${{ steps.scope.outputs.run_deploy }}
+      run_quadlet: ${{ steps.scope.outputs.run_quadlet }}
+      run_docs_checks: ${{ steps.scope.outputs.run_docs_checks }}
+      run_oci_verify_frontend: ${{ steps.scope.outputs.run_oci_verify_frontend }}
+      run_oci_verify_rust: ${{ steps.scope.outputs.run_oci_verify_rust }}
+      run_oci_smoke_server: ${{ steps.scope.outputs.run_oci_smoke_server }}
+      run_oci_smoke_processor: ${{ steps.scope.outputs.run_oci_smoke_processor }}
+      run_oci_publish_server: ${{ steps.scope.outputs.run_oci_publish_server }}
+      run_oci_publish_processor: ${{ steps.scope.outputs.run_oci_publish_processor }}
+      duplicate_pr_push: ${{ steps.dedupe.outputs.duplicate_pr_push }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Classify changed files
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 .github/scripts/change_scope.py --repo . --event-name "$EVENT_NAME" --ref "$REF" --before "$BEFORE" --after "$AFTER" --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA"
+      - name: Validate CI structure and classifier
+        run: |
+          python3 scripts/test_change_scope.py
+          python3 scripts/test_ci_workflows.py
+          python3 scripts/test_check_docs_links.py
+      - name: Detect duplicate feature-branch push for an open pull request
+        id: dedupe
+        if: github.event_name == 'push' && github.ref != 'refs/heads/develop' && github.ref != 'refs/heads/master' && !startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_BRANCH: ${{ github.ref_name }}
+        run: |
+          count=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$HEAD_BRANCH" --state open --json number --jq 'length' 2>/dev/null || echo 0)
+          if [ "$count" -gt 0 ]; then
+            echo "duplicate_pr_push=true" >> "$GITHUB_OUTPUT"
+            echo "An open PR targets $HEAD_BRANCH; the PR event validates this commit, so this push run only reports the aggregate check."
+          else
+            echo "duplicate_pr_push=false" >> "$GITHUB_OUTPUT"
+          fi
+
   bibi:
     name: Build verified Bibi reader
     runs-on: ubuntu-24.04
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.duplicate_pr_push != 'true' && needs.changes.outputs.run_build_bibi == 'true' }}
     steps:
       - uses: actions/checkout@v5
       - name: Read Bibi source pin
@@ -26,7 +112,14 @@ jobs:
             appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
           }
           JS
+      - name: Restore verified Bibi build cache
+        id: bibi-cache
+        uses: actions/cache@v4
+        with:
+          path: static/vendor/bibi
+          key: bibi-reader-v2-${{ runner.os }}-${{ hashFiles('bibi.lock.json', 'scripts/bibi/**', 'scripts/import_bibi.mjs', 'scripts/install_ci_fonts.mjs', 'scripts/epub-cache/**', 'static/js/**', 'static/css/reader-player.css') }}
       - name: Check out pinned Bibi
+        if: steps.bibi-cache.outputs.cache-hit != 'true'
         uses: actions/checkout@v5
         with:
           repository: ${{ steps.pin.outputs.repository }}
@@ -36,12 +129,15 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ steps.pin.outputs.node }}
-      - uses: oven-sh/setup-bun@v2
+      - if: steps.bibi-cache.outputs.cache-hit != 'true'
+        uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ steps.pin.outputs.bun }}
       - name: Install Japanese browser fonts
+        if: steps.bibi-cache.outputs.cache-hit != 'true'
         run: node scripts/install_ci_fonts.mjs && fc-cache -f
       - name: Build and verify pinned Bibi
+        if: steps.bibi-cache.outputs.cache-hit != 'true'
         working-directory: .tmp/bibi-source
         env:
           SOURCE_DATE_EPOCH: ${{ steps.pin.outputs.epoch }}
@@ -57,10 +153,12 @@ jobs:
       - name: Test SPA lifecycle and persistent audio
         run: npm run test:spa
       - name: Import verified reader
-        run: |
-          node scripts/import_bibi.mjs .tmp/bibi-source
-          node scripts/import_bibi.mjs --verify
+        if: steps.bibi-cache.outputs.cache-hit != 'true'
+        run: node scripts/import_bibi.mjs .tmp/bibi-source
+      - name: Verify reader artifact
+        run: node scripts/import_bibi.mjs --verify
       - name: Test device EPUB cache and reader
+        if: steps.bibi-cache.outputs.cache-hit != 'true'
         run: node scripts/epub-cache/browser.test.mjs --bibi-source .tmp/bibi-source
       - uses: actions/upload-artifact@v4
         with:
@@ -70,7 +168,8 @@ jobs:
 
   native:
     runs-on: ubuntu-latest
-    needs: bibi
+    needs: [changes, bibi]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.duplicate_pr_push != 'true' && needs.changes.outputs.run_build_native == 'true' && needs.bibi.result == 'success' }}
     environment: SharedCompilationCache
     steps:
       - uses: actions/checkout@v5
@@ -166,6 +265,8 @@ jobs:
   audio:
     runs-on: ubuntu-latest
     container: rust:1.96-bookworm
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.duplicate_pr_push != 'true' && needs.changes.outputs.run_build_audio == 'true' }}
     environment: SharedCompilationCache
     steps:
       - uses: actions/checkout@v5
@@ -182,7 +283,8 @@ jobs:
 
   worker:
     runs-on: ubuntu-latest
-    needs: [bibi, audio]
+    needs: [changes, bibi]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.duplicate_pr_push != 'true' && needs.changes.outputs.run_build_worker == 'true' && needs.bibi.result == 'success' }}
     environment: SharedCompilationCache
     defaults:
       run:
@@ -268,15 +370,8 @@ jobs:
       - name: Check Container Worker configuration
         working-directory: .
         run: npx wrangler deploy --dry-run --containers-rollout=none --config wrangler.audio.toml
-      - &download-audio
-        name: Download audio processor
-        uses: actions/download-artifact@v4
-        with:
-          name: audio-processor
-          path: container/dist
-      - name: Build audio processor container image
-        working-directory: .
-        run: docker build --file container/Dockerfile --build-arg PROCESSOR_SOURCE=prebuilt --tag dantalian-audio-processor:ci container/dist
+      # The prebuilt processor container image build moved to the
+      # processor-image job so this job no longer waits for `audio`.
       - name: Apply local D1 migrations
         run: npx wrangler d1 migrations apply dantalian-local --local --config wrangler.toml
       - name: Start local object transport fixture
@@ -384,10 +479,48 @@ jobs:
         working-directory: .
         run: node --test worker/tests/data_freshness_unit.mjs
 
+  # Prebuilt processor image assembly used to live inside the worker job,
+  # which forced worker to wait for the audio release build. It now runs
+  # in parallel as soon as the audio binary artifact exists. The
+  # &download-audio anchor defined here is reused by the deploy jobs.
+  processor-image:
+    name: Build audio processor container image (prebuilt)
+    runs-on: ubuntu-latest
+    needs: [changes, audio]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.duplicate_pr_push != 'true' && needs.changes.outputs.run_build_processor_image == 'true' && needs.audio.result == 'success' }}
+    steps:
+      - uses: actions/checkout@v5
+      - &download-audio
+        name: Download audio processor
+        uses: actions/download-artifact@v4
+        with:
+          name: audio-processor
+          path: container/dist
+      - name: Build audio processor container image
+        run: docker build --file container/Dockerfile --build-arg PROCESSOR_SOURCE=prebuilt --tag dantalian-audio-processor:ci container/dist
+
+  quadlet:
+    name: Validate Quadlet examples
+    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.duplicate_pr_push != 'true' && needs.changes.outputs.run_quadlet == 'true' }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: bash scripts/test_quadlet_examples.sh --static
+
+  docs:
+    name: Check documentation links
+    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.duplicate_pr_push != 'true' && needs.changes.outputs.run_docs_checks == 'true' }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 scripts/check_docs_links.py
+
   develop:
     name: Deploy develop
-    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
-    needs: [bibi, native, worker]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/develop' && needs.changes.result == 'success' && needs.changes.outputs.run_deploy == 'true' && needs.native.result == 'success' && needs.worker.result == 'success' && needs.audio.result == 'success' && needs['processor-image'].result == 'success' }}
+    needs: [changes, native, worker, audio, processor-image]
     runs-on: ubuntu-latest
     concurrency:
       group: dantalian-develop-deploy
@@ -615,8 +748,8 @@ jobs:
 
   staging:
     name: Deploy staging
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-    needs: [bibi, native, worker]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.changes.result == 'success' && needs.changes.outputs.run_deploy == 'true' && needs.native.result == 'success' && needs.worker.result == 'success' && needs.audio.result == 'success' && needs['processor-image'].result == 'success' }}
+    needs: [changes, native, worker, audio, processor-image]
     runs-on: ubuntu-latest
     concurrency:
       group: dantalian-staging-deploy
@@ -841,8 +974,8 @@ jobs:
 
   production:
     name: Deploy production
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [bibi, native, worker]
+    if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.changes.result == 'success' && needs.changes.outputs.run_deploy == 'true' && needs.native.result == 'success' && needs.worker.result == 'success' && needs.audio.result == 'success' && needs['processor-image'].result == 'success' }}
+    needs: [changes, native, worker, audio, processor-image]
     runs-on: ubuntu-latest
     concurrency:
       group: dantalian-production-deploy
@@ -1074,3 +1207,46 @@ jobs:
       - name: Clean production deployment files
         if: always()
         run: rm -f wrangler.audio.ci.toml audio-controller-secrets.json audio-deploy.log worker/wrangler.ci.toml worker/production-secrets.json worker/d1-recovery-point.json
+
+  ci-result:
+    name: Build CI result
+    if: always()
+    needs: [changes, bibi, native, audio, worker, processor-image, quadlet, docs, develop, staging, production]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check needed job results
+        env:
+          RESULT_CHANGES: ${{ needs.changes.result }}
+          RESULT_BIBI: ${{ needs.bibi.result }}
+          RESULT_NATIVE: ${{ needs.native.result }}
+          RESULT_AUDIO: ${{ needs.audio.result }}
+          RESULT_WORKER: ${{ needs.worker.result }}
+          RESULT_PROCESSOR_IMAGE: ${{ needs['processor-image'].result }}
+          RESULT_QUADLET: ${{ needs.quadlet.result }}
+          RESULT_DOCS: ${{ needs.docs.result }}
+          RESULT_DEVELOP: ${{ needs.develop.result }}
+          RESULT_STAGING: ${{ needs.staging.result }}
+          RESULT_PRODUCTION: ${{ needs.production.result }}
+        run: |
+          fail=0
+          check() {
+            case "$2" in
+              failure|cancelled) echo "::error::job $1 finished with $2"; fail=1 ;;
+            esac
+          }
+          check changes "$RESULT_CHANGES"
+          check bibi "$RESULT_BIBI"
+          check native "$RESULT_NATIVE"
+          check audio "$RESULT_AUDIO"
+          check worker "$RESULT_WORKER"
+          check processor-image "$RESULT_PROCESSOR_IMAGE"
+          check quadlet "$RESULT_QUADLET"
+          check docs "$RESULT_DOCS"
+          check develop "$RESULT_DEVELOP"
+          check staging "$RESULT_STAGING"
+          check production "$RESULT_PRODUCTION"
+          if [ "$RESULT_CHANGES" != "success" ]; then
+            echo "::error::changes job did not succeed (result: $RESULT_CHANGES)"
+            fail=1
+          fi
+          exit "$fail"
