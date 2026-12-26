@@ -153,13 +153,30 @@ COPY scripts/bibi ./scripts/bibi/
 - 明示 COPY でも **native / worker / processor-image / smoke-server / 両イメージの publish がすべて成功**し、ビルド入力の不足はありませんでした。
 - Deploy develop は通常の開発向けデプロイとして成功し、staging/production は skipped、OCI の publish は push イベント時のみ実行されました。
 
-目標値（docs/sample 1 分以内、通常キャッシュ 3〜5 分、cold OCI 10〜15 分）はランナー待機・キャッシュ状況で変動し、保証値ではありません。通常キャッシュの warm full 検証は workflow_dispatch で追試します。
+### warm full 検証（workflow_dispatch、キャッシュ利用時）
+
+cold run の直後、同じ develop HEAD `33c5a57` に対して build.yml / oci.yml を workflow_dispatch し、キャッシュが効いた状態の全検証を確認しました（手動実行のため deploy・publish は skipped）。
+
+| ワークフロー | run | 全体 | 主な内訳 |
+| --- | --- | --- | --- |
+| oci | `51878769706` | 01:39:33→01:42:05 = **2 分 32 秒** | Bibi 13 秒、verify-frontend 15 秒、verify-rust 1 分 45 秒、smoke-processor 1 分 19 秒、smoke-server 1 分 34 秒、publish/manifest はすべて skipped、ci-result 成功 |
+| build | `51878766853` | 01:39:31→01:47:00 = **7 分 29 秒** | Bibi 14 秒、audio 2 分 46 秒、processor-image 19 秒、native 5 分 24 秒、worker 6 分 41 秒、Deploy 3 種はすべて skipped、ci-result 成功 |
+
+目標値との比較:
+
+- docs / Quadlet のみ: **達成**（PR 実行で 32〜52 秒、目標 1 分以内）。
+- キャッシュ利用時の OCI: **達成**（2 分 32 秒、目標 3〜5 分）。
+- キャッシュ利用時の build: **未達**（7 分 29 秒、目標 3〜5 分）。worker（6 分 41 秒）と native（5 分 24 秒）が支配的で、sccache WebDAV のヒット率・worker の contract テスト群・Rust debug テストの実行時間が残っています。
+- cold OCI: **未達**（21 分 20 秒、目標 10〜15 分）。Bibi v2 cold と、smoke 後に直列で走る server arm64 ビルドが主因です。
+
+目標値はランナー待機・キャッシュ状況で変動し、保証値ではありません。
 
 ## 5. 検証・未検証
 
 - ローカルで実行済み: `test_change_scope.py` 35 tests、`test_ci_workflows.py` 19 tests、`test_check_docs_links.py` 4 tests、`test_update_opus_rs.py` 7 tests、`check_docs_links.py`、`test_quadlet_examples.sh --static`、`smoke_oci.sh` bash -n、全 workflow YAML parse、Rust audio codec 18 tests・native lib 223 tests・processor 21 tests、wasm32 check。
 - GitHub Actions 実機: run `51876173385`（build）と `51876173516`（oci）が成功。明示 COPY での Docker build、smoke-server/smoke-processor、arm64/amd64 の native publish、multi-arch manifest を確認済みです。
 - Deploy develop（開発環境）は run `51876173385` で成功しましたが、staging/production デプロイ・本番タグリリースは実行していません。
+- workflow_dispatch の全検証 run（oci `51878769706` = 2 分 32 秒、build `51878766853` = 7 分 29 秒）は両方 success。deploy と GHCR publish/manifest はすべて skipped で、手動検証から本番公開されないことを確認しました。
 - ローカルには Docker エンジンがないため、ローカル Docker build・rootless Podman／Quadlet 実行・本番 Cloudflare 環境は未検証です。
 
 ## 6. Required Checks / ブランチ保護
