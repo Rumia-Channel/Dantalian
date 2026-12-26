@@ -260,3 +260,5 @@ podman exec dantalian-audio-processor getent hosts dantalian
 より包括的な静的検証・（Linux 上で Podman/Quadlet が使える場合の）生成／起動テストは
 リポジトリの `scripts/test_quadlet_examples.sh` を参照してください。
 本リポジトリの Windows 開発環境では rootless Podman/Quadlet の実起動は未検証です。
+
+<!-- CI path-filter quadlet-only verification note -->
