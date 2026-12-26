@@ -134,3 +134,5 @@ COPY scripts/bibi ./scripts/bibi/
 ## 6. Required Checks / ブランチ保護
 
 2026-12-26 の時点で GitHub API 上、`master` / `develop` に branch protection は設定されていません（404）。今後 Required Checks を設定する場合は **`Build CI result`**（build.yml の `ci-result`）と **`OCI CI result`**（oci.yml の `ci-result`）を指定してください。旧 job 名（`Verify (fmt / clippy / native / frontend)`、`Smoke test OCI images (amd64)`、`publish-build` 系など）は分割後は存在しません。PR は無条件トリガーのため aggregator は常に報告され、skipped は成功扱い、failure/cancelled のみ失敗になります。
+
+<!-- CI path-filter docs-only verification note -->
