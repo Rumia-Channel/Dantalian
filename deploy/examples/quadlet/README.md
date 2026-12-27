@@ -94,6 +94,31 @@ Docker 等で Podman secrets を使わない場合は、読み取り可能な場
 直接環境変数で渡します。rootless Podman のバインドマウントはホスト UID の見え方が
 コンテナ内と異なるため、Podman secrets の利用を推奨します。
 
+### Cloudflare Access 認証モード（任意・Server 専用）
+
+既定（`DANTALIAN_AUTH_MODE` 未設定または `api-token`）は上記の従来どおり
+`DANTALIAN_API_TOKEN` と `DANTALIAN_PROCESSOR_TOKEN` を使います。
+`dantalian.env` へ次の 3 つを設定すると、Cloudflare Access の JWT 検証モードへ
+切り替えられます（サーバー本体のみの変更で、Worker の再デプロイは不要です）。
+
+```dotenv
+DANTALIAN_AUTH_MODE=cloudflare-access
+DANTALIAN_CF_ACCESS_TEAM_DOMAIN=<team>.cloudflareaccess.com
+DANTALIAN_CF_ACCESS_AUD=<Cloudflare Access Application の AUD>
+DANTALIAN_PUBLIC_ORIGIN=https://dantalian.example.com
+```
+
+- Access モードは `DANTALIAN_PROCESSOR_TOKEN_FILE` と
+  `dantalian-processor-token` secret を引き続き必須とします（Audio Processor 側は変更不要）。
+- Access モードでは Dantalian API トークンは不要かつ不受理です。Access 専用運用では
+  `dantalian.env` の `DANTALIAN_API_TOKEN_FILE` と `dantalian.container` の
+  `Secret=dantalian-api-token,...` 行を削除できます。行を残す場合は
+  `dantalian-api-token` secret 自体は存在させてください。
+- `DANTALIAN_PUBLIC_ORIGIN` は Access 認証の状態変更リクエストにも CSRF の
+  Origin 検査を行うため設定を推奨します。値は公開 URL の scheme と host に一致させてください。
+- 既存の `/data`・`/cache` Volume、DB、Wasabi オブジェクト、音声データは変更しません。
+  詳細は [`docs/NATIVE_SERVER.md`](../../../docs/NATIVE_SERVER.md) §3.3 を参照してください。
+
 ### 起動
 
 ```sh
@@ -105,8 +130,10 @@ journalctl --user -u dantalian-audio-processor -f
 ```
 
 Dantalian は `http://127.0.0.1:3000` で待ち受けます（コンテナ内は `BIND_ADDR=0.0.0.0`、
-ホスト公開は `127.0.0.1:3000:3000` のみ）。認証が必要な API／メディア取得には
-`DANTALIAN_API_TOKEN`（Bearer またはログイン時の Cookie）を使います。
+ホスト公開は `127.0.0.1:3000:3000` のみ）。既定の `api-token` モードでは、認証が必要な
+API／メディア取得に `DANTALIAN_API_TOKEN`（Bearer またはログイン時の Cookie）を使います。
+`cloudflare-access` モードでは Cloudflare Access のメール認証を通過したブラウザが
+そのまま利用でき、Dantalian API トークンの入力は不要です。
 外部公開する場合は、利用者側でリバースプロキシや Cloudflare Tunnel + Access を
 前段に置き、`DANTALIAN_PUBLIC_ORIGIN` 等の CSRF 設定を確認してください。
 

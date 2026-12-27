@@ -116,16 +116,13 @@ async fn main() {
         std::process::exit(1);
     }
 
-    let auth_config = dantalian::auth::AuthConfig::from_env();
-    if let Err(error) = auth_config.validate_distinct_tokens() {
-        eprintln!("認証トークンの設定が不正です: {error}");
+    let auth_config = dantalian::auth::AuthConfig::from_env().unwrap_or_else(|error| {
+        eprintln!("認証設定が不正です: {error}");
         std::process::exit(1);
-    }
-    if profile.is_server() {
-        if let Err(error) = auth_config.validate_server() {
-            eprintln!("Server profile の認証設定が不正です: {error}");
-            std::process::exit(1);
-        }
+    });
+    if let Err(error) = auth_config.validate_for_profile(profile) {
+        eprintln!("認証設定が不正です: {error}");
+        std::process::exit(1);
     }
 
     let bind_addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".to_string());
@@ -134,7 +131,16 @@ async fn main() {
         std::process::exit(1);
     });
     if auth_config.required() {
-        tracing::info!("Native API authentication is enabled (DANTALIAN_API_TOKEN)");
+        match auth_config.mode() {
+            dantalian::auth::AuthMode::ApiToken => {
+                tracing::info!("Native API authentication is enabled (DANTALIAN_API_TOKEN)");
+            }
+            dantalian::auth::AuthMode::CloudflareAccess => {
+                tracing::info!(
+                    "Native API authentication is enabled (Cloudflare Access JWT; DANTALIAN_API_TOKEN is not used)"
+                );
+            }
+        }
     } else if !bind_ip.is_loopback() {
         eprintln!(
             "BIND_ADDR={bind_ip} はネットワークに公開されます。認証なしでは起動しません。\

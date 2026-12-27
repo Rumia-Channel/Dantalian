@@ -23,6 +23,7 @@
 ## 2. Cloudflare Access / セキュリティ境界
 
 - [ ] 本番カスタムドメイン（`SERVICE_DOMAIN`）が Cloudflare Access アプリケーションで保護され、明示的な許可ポリシーが設定されている。
+- [ ] Native Server を Cloudflare Access 認証で運用する場合、`DANTALIAN_AUTH_MODE=cloudflare-access`、`DANTALIAN_CF_ACCESS_TEAM_DOMAIN`、`DANTALIAN_CF_ACCESS_AUD` を設定し、アプリ自身も `Cf-Access-Jwt-Assertion` を検証する（Access の入口保護やメールヘッダーだけに依存しない）。`/api/internal/audio/*` は Access JWT では利用できず、`DANTALIAN_PROCESSOR_TOKEN` が必要。
 - [ ] `workers.dev` ルートが無効化されており、未認証の `GET /api/health` がアプリへ到達しない（デプロイ Job 復活時は本番 CI が自動検証。現在は無効化中のため手動確認）。
 - [ ] 署名付き URL 発行ルートはすべて Access 保護下のアプリ境界内からのみ到達可能である。
 - [ ] `DANTALIAN_STAGING_API_TOKEN`（staging テスト用）は本番トークンと独立したランダム値になっている。
@@ -74,11 +75,11 @@ Worker 本番環境では全書籍ファイル（EPUB / PDF / ZIP）および 8 
 
 正本は [`docs/OCI_CONTAINERS.md`](OCI_CONTAINERS.md) と [`docs/NATIVE_SERVER.md`](NATIVE_SERVER.md) です。Worker 本番への影響がないよう、以下は Server プロファイル専用の追加チェックです。
 
-- [ ] `DANTALIAN_PROFILE=server` かつ `DANTALIAN_STORAGE_BACKEND=s3` で起動する（`local` 指定時は起動拒否が契約）。`DANTALIAN_API_TOKEN` と `DANTALIAN_PROCESSOR_TOKEN` は必須かつ別値である（`*_FILE` でも可）。
+- [ ] `DANTALIAN_PROFILE=server` かつ `DANTALIAN_STORAGE_BACKEND=s3` で起動する（`local` 指定時は起動拒否が契約）。認証は既定の `DANTALIAN_AUTH_MODE` 未設定／`api-token` なら `DANTALIAN_API_TOKEN` と `DANTALIAN_PROCESSOR_TOKEN` が必須かつ別値（`*_FILE` でも可）。`DANTALIAN_AUTH_MODE=cloudflare-access` なら `DANTALIAN_CF_ACCESS_TEAM_DOMAIN`・`DANTALIAN_CF_ACCESS_AUD`・`DANTALIAN_PROCESSOR_TOKEN` が必須で、Dantalian API トークンは不要・不受理。設定不足・不正値は起動拒否。
 - [ ] Wasabi の CORS がアプリ公開 Origin に対して設定済みである（§4 / [`docs/WASABI_AND_CORS.md`](WASABI_AND_CORS.md) §3）。バケットは非公開のままであること。
 - [ ] GHCR イメージは digest 固定で導入する（`ghcr.io/rumia-channel/dantalian` / `ghcr.io/rumia-channel/dantalian-audio-processor`）。可変タグ（`stable`）は自動更新と併用する場合のみとし、切り戻し先を記録する。
 - [ ] CI の Required Checks を設定する場合は `Build CI result`（build.yml）と `OCI CI result`（oci.yml）の集約チェックを指定する（旧個別 job 名は分割により存在しない。詳細は [`docs/CI_OPTIMIZATION.md`](CI_OPTIMIZATION.md)）。opus-rs 自動更新 PR の通常 CI を確実に起動する場合は repository secret `OPUS_UPDATE_TOKEN`（contents/pull-requests write）を設定する（未設定時は GITHUB_TOKEN で PR 作成後に workflow_dispatch で検証）。
 - [ ] Quadlet デプロイの場合（汎用サンプル: [`deploy/examples/quadlet/`](../deploy/examples/quadlet)）: linger が有効、`dantalian.network` 内で Processor が `http://dantalian:3000` へ到達できる。汎用サンプルはループバック公開のみで固定リソース制限は入っていない。本番の公開方法（前段プロキシ等）・制限・自動更新ポリシーはインフラ側で決める（サンプルは特定 VPS・ドメインを前提にしない）。環境ファイルはサーバー／Processor で分離し、秘密情報は Podman secrets（`/run/secrets/`）＋`*_FILE` とする。Processor の `/work` はディスク上ボリュームで、既定設定なら事前チェックに 4.5 GiB 以上の空きが要る（[`docs/AUDIO_PROCESSOR.md`](AUDIO_PROCESSOR.md) §4.1）。前段が `Host` を変える場合は `DANTALIAN_PUBLIC_ORIGIN`。
-- [ ] スモーク確認: `/healthz`・`/readyz`・`/version`、認証付き `/api/system/status`（§2 のステータス項目）、短い音声での変換ジョブ完了（`queued → running → completed`）。
+- [ ] スモーク確認: `/healthz`・`/readyz`・`/version`、認証付き `/api/system/status`（§2 のステータス項目）、短い音声での変換ジョブ完了（`queued → running → completed`）。Access モードでは Access 認証後のブラウザで `/api/health` が `authentication_mode=cloudflare-access`・`authentication_required=false` を返し、API ログイン画面なしで CRUD・閲覧・再生・バックアップ設定を利用できること、未認証の `/api/books` が `401`、`/api/internal/audio/*` が Access だけでは拒否されることを確認する。
 - [ ] 更新前の DB バックアップ（Online Backup の世代）を確認済みで、切り戻し時にスキーマ v20 の互換性（additive のみ、古いバイナリでは開けない）を把握している（[`docs/OPERATIONS_BACKUP_RESTORE.md`](OPERATIONS_BACKUP_RESTORE.md)）。
 - [ ] 本番投入前に、各専用ドキュメント末尾の実装状態表で「契約のみ（配線待ち）」「未検証（実機確認が必要）」の項目が解消されていること。特に実機 E2E（本物の Wasabi、Podman／Quadlet ランタイム、大容量入力）は未検証扱いのまま投入しないこと。汎用 Quadlet サンプルの静的検証（`bash scripts/test_quadlet_examples.sh --static`、Windows では `python scripts/check_quadlet_examples.py`）を実行すること。

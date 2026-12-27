@@ -60,8 +60,21 @@ pub fn cleanup_stale_uploads(uploads_dir: &str) {
     upload_chunks::cleanup_stale_uploads(uploads_dir);
 }
 
+/// フロントエンド (`static/js/auth.js`) が認証モードを判定するための公開メタデータ。
+/// `authentication_required` は Dantalian API トークンの入力が必要かどうか。
+/// `authentication_enforced` は入口の認証自体が必須かどうか（Access では true）。
+pub(crate) fn authentication_report(auth: &crate::auth::AuthConfig) -> (bool, &'static str, bool) {
+    (
+        auth.api_token_required(),
+        auth.mode().as_str(),
+        auth.required(),
+    )
+}
+
 /// フロントエンド (`static/js/auth.js`) が認証要否を判定するための公開エンドポイント。
 async fn health(State(state): State<crate::AppState>) -> axum::Json<serde_json::Value> {
+    let (authentication_required, authentication_mode, authentication_enforced) =
+        authentication_report(&state.auth);
     let capabilities = if state.is_server() {
         serde_json::json!({
             "presigned_multipart": true,
@@ -84,7 +97,11 @@ async fn health(State(state): State<crate::AppState>) -> axum::Json<serde_json::
     axum::Json(serde_json::json!({
         "ok": true,
         "version": env!("CARGO_PKG_VERSION"),
-        "authentication_required": state.auth.required(),
+        // Dantalian API トークンの入力が必要か。cloudflare-access では
+        // Access が入口を認証し、ブラウザは API トークンを使わない。
+        "authentication_required": authentication_required,
+        "authentication_mode": authentication_mode,
+        "authentication_enforced": authentication_enforced,
         "runtime": "native",
         "profile": state.profile.as_str(),
         "storage": if state.object_storage.is_s3() { "s3" } else { "local" },

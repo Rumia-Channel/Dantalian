@@ -31,7 +31,7 @@
 
 ### 運用・UI
 - **テーマ & PWA**: OS 設定に追従するライト／ダーク／自動テーマ、レスポンシブ UI、PWA インストール対応。
-- **認証**: `DANTALIAN_API_TOKEN` による Bearer / Cookie 認証（Worker 本番では Cloudflare Access を併用）。
+- **認証**: 既定は `DANTALIAN_API_TOKEN` による Bearer / Cookie 認証。Native Server は `DANTALIAN_AUTH_MODE=cloudflare-access` で Cloudflare Access JWT（`Cf-Access-Jwt-Assertion`）検証へ切り替えられ、Access のメール認証だけで API トークン入力なしに利用できます（Worker は従来どおり API トークン認証）。
 - **バックアップ & S3 同期（Native）**: ローカル / WebDAV / S3 へのスケジュールバックアップ、および S3 互換ストレージへのアップロード専用メディア同期。
 
 ---
@@ -121,13 +121,16 @@ Native は `.env` ファイル（[`dotenvy`](.env.sample)）または環境変�
 | `BIND_ADDR` | 待受 IP アドレス（ループバック以外は `DANTALIAN_API_TOKEN` 必須） | `127.0.0.1` |
 | `PORT` | 待受ポート番号 | `3000` |
 | `DANTALIAN_API_TOKEN` | API・メディア配信用トークン（Bearer / `dantalian_api_token` Cookie） | 未設定（ループバックのみ認証なし） |
+| `DANTALIAN_AUTH_MODE` | `api-token`（既定・従来互換）または `cloudflare-access`（Server 専用） | 未設定＝`api-token` |
+| `DANTALIAN_CF_ACCESS_TEAM_DOMAIN` | Access のチームドメイン（`<team>.cloudflareaccess.com`）。Access モードで必須 | — |
+| `DANTALIAN_CF_ACCESS_AUD` | Access Application の AUD。Access モードで必須 | — |
 | `RUST_LOG` | ログレベル（例: `dantalian=debug`） | `dantalian=info` |
 
 > **セキュリティ注意**: Native サーバーは既定で `127.0.0.1` のみにバインドされます。LAN 等へ公開する場合は必ず `DANTALIAN_API_TOKEN` を設定したうえで `BIND_ADDR=0.0.0.0` 等を指定してください（トークン未設定のまま非ループバックを指定すると起動を拒否します）。
 
 ### Server プロファイルの環境変数
 
-Server プロファイルでは `DANTALIAN_PROFILE=server` と `DANTALIAN_STORAGE_BACKEND=s3` が必須で、`DANTALIAN_API_TOKEN` と `DANTALIAN_PROCESSOR_TOKEN`（別値）および Wasabi 設定（`WASABI_ENDPOINT` / `WASABI_REGION` / `WASABI_BUCKET` / `WASABI_ACCESS_KEY_ID` / `WASABI_SECRET_ACCESS_KEY`。別名 `S3_*` 等と `*_FILE` に対応）が必要です。完全な例は [`.env.server.example`](.env.server.example)、Local 既存項目を含む例は [`.env.sample`](.env.sample) の Server 節を参照してください。詳細は [`docs/NATIVE_SERVER.md`](docs/NATIVE_SERVER.md) と [`docs/WASABI_AND_CORS.md`](docs/WASABI_AND_CORS.md)。
+Server プロファイルでは `DANTALIAN_PROFILE=server` と `DANTALIAN_STORAGE_BACKEND=s3` が必須で、Wasabi 設定（`WASABI_ENDPOINT` / `WASABI_REGION` / `WASABI_BUCKET` / `WASABI_ACCESS_KEY_ID` / `WASABI_SECRET_ACCESS_KEY`。別名 `S3_*` 等と `*_FILE` に対応）が必要です。認証は既定の `api-token` モードでは `DANTALIAN_API_TOKEN` と `DANTALIAN_PROCESSOR_TOKEN`（別値）が必須、`DANTALIAN_AUTH_MODE=cloudflare-access` では `DANTALIAN_CF_ACCESS_TEAM_DOMAIN` / `DANTALIAN_CF_ACCESS_AUD` と `DANTALIAN_PROCESSOR_TOKEN` が必須で、API トークンは不要・不受理です（不足や不正値は起動拒否）。完全な例は [`.env.server.example`](.env.server.example)、Local 既存項目を含む例は [`.env.sample`](.env.sample) の Server 節を参照してください。詳細は [`docs/NATIVE_SERVER.md`](docs/NATIVE_SERVER.md) と [`docs/WASABI_AND_CORS.md`](docs/WASABI_AND_CORS.md)。
 
 ### 外部 API・ライセンス生成
 
