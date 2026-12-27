@@ -2,10 +2,15 @@
 //!
 //! Worker (`worker/src/auth.rs`) と同じ資格情報形式
 //! (`Authorization: Bearer` または `dantalian_api_token` Cookie) を受け付ける。
+//! Server プロファイルでは `DANTALIAN_AUTH_MODE=cloudflare-access` を明示した
+//! 場合のみ Cloudflare Access JWT (`Cf-Access-Jwt-Assertion`) を検証する
+//! モードへ切り替わる。既定は従来の API トークン認証である。
 //! 加えて Server プロファイル向けの Audio Processor 専用トークン
 //! (`DANTALIAN_PROCESSOR_TOKEN`) を内部ジョブ API に限定し、管理 API では
 //! 受理しない。Cookie 認証の状態変更リクエストには Origin / Fetch Metadata に
 //! よる CSRF 検査を行う。
+
+mod cloudflare_access;
 
 use axum::{
     extract::{Request, State},
@@ -13,14 +18,55 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use cloudflare_access::{ACCESS_ASSERTION_HEADER, CloudflareAccessVerifier};
+pub use cloudflare_access::{AUTH_MODE_API_TOKEN, CloudflareAccessConfig};
+use std::sync::Arc;
+
+use crate::server_config::RuntimeProfile;
 
 pub const TOKEN_ENV: &str = "DANTALIAN_API_TOKEN";
 pub const PROCESSOR_TOKEN_ENV: &str = "DANTALIAN_PROCESSOR_TOKEN";
+pub const AUTH_MODE_ENV: &str = "DANTALIAN_AUTH_MODE";
+pub const CF_ACCESS_TEAM_DOMAIN_ENV: &str = "DANTALIAN_CF_ACCESS_TEAM_DOMAIN";
+pub const CF_ACCESS_AUD_ENV: &str = "DANTALIAN_CF_ACCESS_AUD";
 pub const PUBLIC_ORIGIN_ENV: &str = "DANTALIAN_PUBLIC_ORIGIN";
 pub const TRUST_PROXY_ENV: &str = "DANTALIAN_TRUST_PROXY";
 pub const COOKIE_NAME: &str = "dantalian_api_token";
 const INTERNAL_AUDIO_PREFIX: &str = "/api/internal/audio/jobs/";
 const INTERNAL_AUDIO_POOL_PREFIX: &str = "/api/internal/audio/jobs";
+
+/// 認証方式。未設定時は従来の API トークン認証。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AuthMode {
+    #[default]
+    ApiToken,
+    CloudflareAccess,
+}
+
+impl AuthMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ApiToken => AUTH_MODE_API_TOKEN,
+            Self::CloudflareAccess => cloudflare_access::AUTH_MODE_CLOUDFLARE_ACCESS,
+        }
+    }
+
+    fn parse(value: Option<&str>) -> Result<Self, String> {
+        match value.map(str::trim).filter(|value| !value.is_empty()) {
+            None => Ok(Self::ApiToken),
+            Some(value) if value.eq_ignore_ascii_case(AUTH_MODE_API_TOKEN) => Ok(Self::ApiToken),
+            Some(value)
+                if value.eq_ignore_ascii_case(cloudflare_access::AUTH_MODE_CLOUDFLARE_ACCESS) =>
+            {
+                Ok(Self::CloudflareAccess)
+            }
+            Some(_) => Err(format!(
+                "{AUTH_MODE_ENV} must be one of: {AUTH_MODE_API_TOKEN}, {}",
+                cloudflare_access::AUTH_MODE_CLOUDFLARE_ACCESS
+            )),
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct AuthConfig {
@@ -28,6 +74,8 @@ pub struct AuthConfig {
     processor_token: Option<String>,
     public_origin: Option<String>,
     trust_proxy: bool,
+    mode: AuthMode,
+    access: Option<Arc<CloudflareAccessVerifier>>,
 }
 
 impl std::fmt::Debug for AuthConfig {
@@ -41,6 +89,8 @@ impl std::fmt::Debug for AuthConfig {
             )
             .field("public_origin", &self.public_origin)
             .field("trust_proxy", &self.trust_proxy)
+            .field("mode", &self.mode.as_str())
+            .field("cloudflare_access", &self.access.is_some())
             .finish()
     }
 }
@@ -52,8 +102,24 @@ enum SuppliedCredential {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuthMethod {
+    None,
+    ApiTokenBearer,
+    ApiTokenCookie,
+    CloudflareAccess,
+}
+
+impl AuthMethod {
+    /// ブラウザが環境依存の資格情報を自動送信する認証方式か。
+    /// Cookie 認証と Access 認証の状態変更には CSRF 検査を必須とする。
+    fn requires_csrf_check(self) -> bool {
+        matches!(self, Self::ApiTokenCookie | Self::CloudflareAccess)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AuthDecision {
-    Allow,
+    Allow(AuthMethod),
     Reject,
 }
 
@@ -72,8 +138,25 @@ impl AuthConfig {
         self
     }
 
+    /// Cloudflare Access 認証モードへ切り替える（Server プロファイル専用）。
+    /// API トークンはこのモードでは使わず、保持していた場合も破棄する。
+    pub fn with_cloudflare_access(
+        mut self,
+        team_domain: &str,
+        audience: &str,
+    ) -> Result<Self, String> {
+        let settings = CloudflareAccessConfig::from_values(Some(team_domain), Some(audience))?;
+        let verifier = CloudflareAccessVerifier::new(settings)?;
+        self.mode = AuthMode::CloudflareAccess;
+        self.token = None;
+        self.access = Some(Arc::new(verifier));
+        Ok(self)
+    }
+
     /// 環境変数から設定を読む。`*_FILE` による秘密情報ファイル読み込みにも対応。
-    pub fn from_env() -> Self {
+    pub fn from_env() -> Result<Self, String> {
+        let mode_value = std::env::var(AUTH_MODE_ENV).ok();
+        let mode = AuthMode::parse(mode_value.as_deref())?;
         let public_origin = std::env::var(PUBLIC_ORIGIN_ENV)
             .ok()
             .map(|value| value.trim().trim_end_matches('/').to_string())
@@ -86,17 +169,42 @@ impl AuthConfig {
                 )
             })
             .unwrap_or(false);
-        Self {
-            token: read_secret_env(TOKEN_ENV),
+        let (token, access) = match mode {
+            AuthMode::ApiToken => (read_secret_env(TOKEN_ENV), None),
+            AuthMode::CloudflareAccess => {
+                let team_domain = std::env::var(CF_ACCESS_TEAM_DOMAIN_ENV).ok();
+                let audience = std::env::var(CF_ACCESS_AUD_ENV).ok();
+                let settings = CloudflareAccessConfig::from_values(
+                    team_domain.as_deref(),
+                    audience.as_deref(),
+                )?;
+                let verifier = CloudflareAccessVerifier::new(settings)?;
+                (None, Some(Arc::new(verifier)))
+            }
+        };
+        Ok(Self {
+            token,
             processor_token: read_secret_env(PROCESSOR_TOKEN_ENV),
             public_origin,
             trust_proxy,
-        }
+            mode,
+            access,
+        })
     }
 
-    /// 認証が必須かどうか。トークンが設定されていれば必須。
+    /// アプリの認証が必須かどうか。Access モードでは常に必須。
     pub fn required(&self) -> bool {
-        self.token.is_some()
+        self.mode == AuthMode::CloudflareAccess || self.token.is_some()
+    }
+
+    /// クライアントが Dantalian API トークンを入力・送信する必要があるか。
+    /// `/api/health` の `authentication_required` はこの意味で返す。
+    pub fn api_token_required(&self) -> bool {
+        self.mode == AuthMode::ApiToken && self.token.is_some()
+    }
+
+    pub fn mode(&self) -> AuthMode {
+        self.mode
     }
 
     pub fn processor_token_configured(&self) -> bool {
@@ -131,19 +239,47 @@ impl AuthConfig {
     }
 
     /// Server プロファイル起動時の設定検証。
-    /// 管理 API トークンと Processor トークンは必須かつ別値でなければならない。
+    /// API トークンモードは管理 API トークンと Processor トークンが必須かつ別値。
+    /// Access モードは Processor トークンのみ必須で、Access 設定も必須。
     pub fn validate_server(&self) -> Result<(), String> {
-        let _api = self.token.as_deref().ok_or_else(|| {
-            "Server profile requires DANTALIAN_API_TOKEN (or DANTALIAN_API_TOKEN_FILE)".to_string()
-        })?;
-        let _processor = self.processor_token.as_deref().ok_or_else(|| {
-            "Server profile requires DANTALIAN_PROCESSOR_TOKEN (or DANTALIAN_PROCESSOR_TOKEN_FILE)".to_string()
-        })?;
+        let processor_requirement = if self.mode == AuthMode::CloudflareAccess {
+            if self.access.is_none() {
+                return Err(
+                    "cloudflare-access mode requires complete Cloudflare Access configuration"
+                        .to_string(),
+                );
+            }
+            "Server profile requires DANTALIAN_PROCESSOR_TOKEN (or DANTALIAN_PROCESSOR_TOKEN_FILE) even when DANTALIAN_AUTH_MODE=cloudflare-access"
+        } else {
+            let _api = self.token.as_deref().ok_or_else(|| {
+                "Server profile requires DANTALIAN_API_TOKEN (or DANTALIAN_API_TOKEN_FILE)"
+                    .to_string()
+            })?;
+            "Server profile requires DANTALIAN_PROCESSOR_TOKEN (or DANTALIAN_PROCESSOR_TOKEN_FILE)"
+        };
+        self.processor_token
+            .as_deref()
+            .ok_or_else(|| processor_requirement.to_string())?;
         self.validate_distinct_tokens()?;
         if let Some(origin) = self.public_origin.as_deref() {
             validate_origin(origin)?;
         }
         Ok(())
+    }
+
+    /// 実行プロファイルに対する起動時検証。Access モードは Server 専用。
+    pub fn validate_for_profile(&self, profile: RuntimeProfile) -> Result<(), String> {
+        if self.mode == AuthMode::CloudflareAccess && !profile.is_server() {
+            return Err(
+                "DANTALIAN_AUTH_MODE=cloudflare-access is only supported with DANTALIAN_PROFILE=server"
+                    .to_string(),
+            );
+        }
+        if profile.is_server() {
+            self.validate_server()
+        } else {
+            self.validate_distinct_tokens()
+        }
     }
 }
 
@@ -287,18 +423,36 @@ fn supplied_credential(request: &Request) -> Option<SuppliedCredential> {
         .map(SuppliedCredential::Cookie)
 }
 
-fn decision(config: &AuthConfig, request: &Request) -> AuthDecision {
+fn api_token_decision(config: &AuthConfig, request: &Request) -> AuthDecision {
     let Some(token) = config.token() else {
-        return AuthDecision::Allow;
+        return AuthDecision::Allow(AuthMethod::None);
     };
     match supplied_credential(request) {
         Some(SuppliedCredential::Bearer(value)) if constant_time_equal(&value, token) => {
-            AuthDecision::Allow
+            AuthDecision::Allow(AuthMethod::ApiTokenBearer)
         }
         Some(SuppliedCredential::Cookie(value)) if constant_time_equal(&value, token) => {
-            AuthDecision::Allow
+            AuthDecision::Allow(AuthMethod::ApiTokenCookie)
         }
         _ => AuthDecision::Reject,
+    }
+}
+
+/// `Cf-Access-Jwt-Assertion` を単一の UTF-8 ヘッダー値として取り出す。
+/// 重複ヘッダーや非 UTF-8 は曖昧さを避けるため拒否する。
+fn access_assertion(request: &Request) -> Result<Option<&str>, ()> {
+    let mut values = request.headers().get_all(ACCESS_ASSERTION_HEADER).iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(());
+    }
+    let value = first.to_str().map_err(|_| ())?.trim();
+    if value.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(value))
     }
 }
 
@@ -408,7 +562,8 @@ fn request_authority(request: &Request, config: &AuthConfig) -> Option<String> {
     Some(normalize_origin_authority("https", &host))
 }
 
-/// Cookie 認証の状態変更リクエストで Origin/Fetch Metadata を検査する。
+/// Cookie 認証・Cloudflare Access 認証の状態変更リクエストで
+/// Origin/Fetch Metadata を検査する。
 pub fn csrf_check(request: &Request, config: &AuthConfig) -> bool {
     let headers = request.headers();
     if let Some(site) = headers
@@ -450,7 +605,9 @@ fn method_is_state_changing(method: &Method) -> bool {
     )
 }
 
-/// `/api`・メディア配信パスにトークン認証を要求するミドルウェア。
+/// `/api`・メディア配信パスに認証を要求するミドルウェア。
+/// API トークンモードでは Bearer / Cookie を、Cloudflare Access モードでは
+/// 検証済みの `Cf-Access-Jwt-Assertion` だけを管理 API の資格情報として受理する。
 /// Processor 専用トークンは内部ジョブ API 以外では 403 で拒否する。
 pub async fn require_auth(
     State(config): State<AuthConfig>,
@@ -495,27 +652,73 @@ pub async fn require_auth(
         return next.run(request).await;
     }
 
-    match decision(&config, &request) {
-        AuthDecision::Reject => unauthorized(),
-        AuthDecision::Allow => {
-            // CSRF applies only when the request authenticated via cookie.
-            let cookie_auth = matches!(
-                supplied_credential(&request),
-                Some(SuppliedCredential::Cookie(_))
-            ) && config.required();
-            if cookie_auth
-                && method_is_state_changing(request.method())
-                && !csrf_check(&request, &config)
-            {
+    let method = match config.mode {
+        AuthMode::ApiToken => match api_token_decision(&config, &request) {
+            AuthDecision::Reject => return unauthorized(),
+            AuthDecision::Allow(method) => method,
+        },
+        AuthMode::CloudflareAccess => {
+            let Some(verifier) = config.access.as_deref() else {
                 return json_error(
-                    StatusCode::FORBIDDEN,
-                    "csrf_check_failed",
-                    "cross-site request rejected",
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "authentication_not_configured",
+                    "authentication is not configured",
                 );
+            };
+            let assertion = match access_assertion(&request) {
+                Ok(Some(value)) => value,
+                Ok(None) => {
+                    tracing::debug!(
+                        reason = "missing_access_assertion",
+                        "Cloudflare Access request rejected"
+                    );
+                    return unauthorized();
+                }
+                Err(()) => {
+                    tracing::debug!(
+                        reason = "invalid_access_assertion_header",
+                        "Cloudflare Access request rejected"
+                    );
+                    return unauthorized();
+                }
+            };
+            match verifier.verify(assertion).await {
+                Ok(()) => AuthMethod::CloudflareAccess,
+                Err(error) if error.is_unavailable() => {
+                    tracing::warn!(
+                        reason = error.reason(),
+                        "Cloudflare Access verification unavailable"
+                    );
+                    return json_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "authentication_unavailable",
+                        "authentication verification unavailable",
+                    );
+                }
+                Err(error) => {
+                    tracing::debug!(
+                        reason = error.reason(),
+                        "Cloudflare Access request rejected"
+                    );
+                    return unauthorized();
+                }
             }
-            next.run(request).await
         }
+    };
+
+    // Cookie 認証と Cloudflare Access 認証はブラウザが資格情報を自動送信する。
+    // 状態変更リクエストには方式に関係なく同じ Origin / Fetch Metadata 検査を行う。
+    if method.requires_csrf_check()
+        && method_is_state_changing(request.method())
+        && !csrf_check(&request, &config)
+    {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "csrf_check_failed",
+            "cross-site request rejected",
+        );
     }
+    next.run(request).await
 }
 
 #[cfg(test)]
