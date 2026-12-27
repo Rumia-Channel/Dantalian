@@ -55,7 +55,8 @@ COPY scripts/bibi ./scripts/bibi/
 # dummy build; touch the real crate entry points so Cargo always rebuilds the
 # local crate (dependencies stay cached).
 RUN touch build.rs src/lib.rs src/main.rs src/bin/*.rs \
-    && cargo build --release --locked --features native --bin dantalian
+    && cargo build --release --locked --features native \
+       --bin dantalian --bin dantalian_migrate
 
 FROM debian:bookworm-slim AS runtime
 ARG IMAGE_VERSION
@@ -90,6 +91,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=builder --chown=dantalian:dantalian /src/static /app/static
 COPY --from=builder /src/target/release/dantalian /usr/local/bin/dantalian
+COPY --from=builder /src/target/release/dantalian_migrate /usr/local/bin/dantalian_migrate
 COPY LICENSE NOTICE MODULE_LICENSE_FRAUNHOFER /app/
 
 ENV DATA_DIR=/data \
