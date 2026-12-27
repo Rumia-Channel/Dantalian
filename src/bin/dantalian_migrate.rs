@@ -129,6 +129,10 @@ struct WasabiUploader {
 #[tokio::main]
 async fn main() -> Result<(), String> {
     match CliArgs::parse(env::args().skip(1))? {
+        CliArgs::Help => {
+            println!("{}", usage());
+            Ok(())
+        }
         CliArgs::Forward(args) => run(args).await,
         CliArgs::Reverse(options) => run_reverse_cli(&options),
     }
@@ -136,6 +140,7 @@ async fn main() -> Result<(), String> {
 
 #[derive(Debug)]
 enum CliArgs {
+    Help,
     Forward(Args),
     Reverse(ReverseOptions),
 }
@@ -289,7 +294,6 @@ impl Args {
                 "--apply" => apply = true,
                 "--state" => state_path = PathBuf::from(next_arg(&mut values, "--state")?),
                 "--report" => report_path = PathBuf::from(next_arg(&mut values, "--report")?),
-                "--help" | "-h" => return Err(usage().to_string()),
                 unknown => return Err(format!("unknown migration option: {unknown}\n{}", usage())),
             }
         }
@@ -314,7 +318,7 @@ impl CliArgs {
             .iter()
             .any(|value| value == "--help" || value == "-h")
         {
-            return Err(usage().to_string());
+            return Ok(CliArgs::Help);
         }
         if values.iter().any(|value| value == "--reverse") {
             Ok(CliArgs::Reverse(parse_reverse_args(&values)?))
@@ -1311,6 +1315,7 @@ mod tests {
     fn reverse_options(args: CliArgs) -> ReverseOptions {
         match args {
             CliArgs::Reverse(options) => options,
+            CliArgs::Help => panic!("expected reverse arguments"),
             CliArgs::Forward(_) => panic!("expected reverse arguments"),
         }
     }
@@ -1418,11 +1423,15 @@ mod tests {
     }
 
     #[test]
-    fn help_mentions_forward_and_reverse_modes() {
-        let error = parse_cli(&["--help"]).expect_err("help is an error carrying usage");
-        assert!(error.contains("--media-root"), "{error}");
-        assert!(error.contains("--reverse"), "{error}");
-        assert!(error.contains("--d1-export"), "{error}");
+    fn help_is_successful_and_mentions_forward_and_reverse_modes() {
+        for arguments in [vec!["--help"], vec!["-h"], vec!["--reverse", "--help"]] {
+            let help = parse_cli(&arguments).expect("help is a successful outcome");
+            assert!(matches!(help, CliArgs::Help), "{arguments:?}");
+        }
+        let text = usage();
+        assert!(text.contains("--media-root"), "{text}");
+        assert!(text.contains("--reverse"), "{text}");
+        assert!(text.contains("--d1-export"), "{text}");
     }
 
     #[test]
@@ -1435,6 +1444,7 @@ mod tests {
         );
         match parse_cli(&["--sqlite", "source.db", "--media-root", "data"]).expect("forward args") {
             CliArgs::Forward(args) => assert!(!args.apply),
+            CliArgs::Help => panic!("expected forward arguments"),
             CliArgs::Reverse(_) => panic!("expected forward arguments"),
         }
     }
@@ -1496,6 +1506,7 @@ mod tests {
         .expect("dry reverse args");
         match dry_args {
             CliArgs::Reverse(options) => run_reverse_cli(&options).expect("dry dispatch"),
+            CliArgs::Help => panic!("expected reverse arguments"),
             CliArgs::Forward(_) => panic!("expected reverse arguments"),
         }
         assert!(!target.exists(), "dry dispatch created the target");
@@ -1523,6 +1534,7 @@ mod tests {
                 );
                 run_reverse_cli(&options).expect("apply dispatch");
             }
+            CliArgs::Help => panic!("expected reverse arguments"),
             CliArgs::Forward(_) => panic!("expected reverse arguments"),
         }
         assert!(target.exists(), "apply dispatch did not create the target");
