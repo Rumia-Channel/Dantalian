@@ -410,6 +410,12 @@ html[data-compact="true"] .detail-cover .book-cover-placeholder {
     height: 12rem;
 }
 
+/* メタ情報 (出版社/出版日/JAN…) は既定の minmax(11rem) ではスマホ幅に
+   1列しか入らず1項目1行で間延びする。8.5rem なら2列に収まる */
+html[data-compact="true"] .detail-meta-list {
+    grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+}
+
 html[data-compact="true"] .detail-actions,
 html[data-compact="true"] .edit-actions {
     flex-wrap: wrap;
@@ -705,6 +711,15 @@ html[data-layout^="mobile"] .auth-dialog {
 html[data-layout^="mobile"] .detail-modal {
     padding: 1.25rem;
     padding-bottom: calc(1.25rem + env(safe-area-inset-bottom));
+}
+
+/* ミニプレイヤーはボトムナビの上に浮いており、下端に張り付くボトムシートの
+   末尾 (トラック行の再生/保存ボタン) をちょうど覆う。
+   再生中はシートのスクロール末尾にナビ+プレイヤー分の空きを足す */
+html[data-layout^="mobile"] body.player-mini-active .detail-modal,
+html[data-layout^="mobile"] body.player-mini-active .playlist-dialog,
+html[data-layout^="mobile"] body.player-mini-active .cd-candidate-dialog {
+    padding-bottom: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom) + 6.5rem);
 }
 
 /* シート内のスクロールが背面に連鎖しないよう閉じ込める */

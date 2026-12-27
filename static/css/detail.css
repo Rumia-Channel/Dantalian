@@ -13,6 +13,12 @@
     display: none;
 }
 
+/* ミニプレイヤーはモーダルより手前に描画されるため、再生中は
+   モーダルのスクロール末尾がバーに隠れる。下端にバー分の空きを足す */
+body.player-mini-active .detail-modal {
+    padding-bottom: 6rem;
+}
+
 .detail-modal {
     background: var(--color-bg-surface);
     border: 0.0625rem solid var(--color-border-light);
