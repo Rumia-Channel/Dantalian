@@ -7,7 +7,11 @@ import { LibraryStore, AUTH_CLEARED_EVENT } from "../../static/js/core/store.js"
 
 const authSource = await readFile(new URL("../../static/js/auth.js", import.meta.url), "utf8");
 const AUTH_TOKEN_KEY = "dantalian_api_token";
-const AUTH_REQUIRED_CACHE_KEY = "dantalian_auth_required";
+const AUTH_REQUIRED_CACHE_KEY = "dantalian_auth_requirement_v2";
+const AUTH_REQUIRED_PERSIST_KEY = "dantalian_auth_requirement_persist_v2";
+const LEGACY_AUTH_REQUIRED_CACHE_KEY = "dantalian_auth_required";
+const LEGACY_AUTH_REQUIRED_PERSIST_KEY = "dantalian_auth_required_v1";
+const AUTH_MODE_CLOUDFLARE_ACCESS = "cloudflare-access";
 const CATALOGUE_KEYS = ["series", "grandSeries", "storageLocations", "labels", "cds", "books"];
 
 const flush = async (rounds = 8) => {
@@ -142,10 +146,23 @@ function createAuthTab(options = {}) {
   if (options.cachedRequirement !== undefined) {
     session.set(AUTH_REQUIRED_CACHE_KEY, JSON.stringify({
       required: options.cachedRequirement,
+      mode: options.cachedMode || "api-token",
+      at: Date.now(),
+    }));
+  }
+  if (options.legacyCachedRequirement !== undefined) {
+    session.set(LEGACY_AUTH_REQUIRED_CACHE_KEY, JSON.stringify({
+      required: options.legacyCachedRequirement,
       at: Date.now(),
     }));
   }
   const local = new Map();
+  if (options.legacyPersistedRequirement !== undefined) {
+    local.set(LEGACY_AUTH_REQUIRED_PERSIST_KEY, JSON.stringify({
+      required: options.legacyPersistedRequirement,
+      at: Date.now(),
+    }));
+  }
   const sessionStorage = {
     getItem(key) { return session.has(key) ? session.get(key) : null; },
     setItem(key, value) { session.set(key, String(value)); },
@@ -160,6 +177,8 @@ function createAuthTab(options = {}) {
   const events = new EventTarget();
   const calls = [];
   const books = options.books || [{ id: 1, title: "登録済み" }];
+  let reloads = 0;
+  let healthCalls = 0;
 
   async function originalFetch(input, init = {}) {
     const raw = typeof input === "string" ? input : input.url || input.href;
@@ -173,7 +192,14 @@ function createAuthTab(options = {}) {
       cache: init.cache,
     });
     if (url.pathname === "/api/health") {
-      return jsonResponse({ authentication_required: authenticationRequired });
+      healthCalls += 1;
+      if (typeof options.healthHandler === "function") {
+        const handled = await options.healthHandler({ init, healthCalls });
+        if (handled) return handled;
+      }
+      const health = { authentication_required: authenticationRequired };
+      if (options.authenticationMode) health.authentication_mode = options.authenticationMode;
+      return jsonResponse(health);
     }
     if (typeof options.apiHandler === "function") {
       const handled = await options.apiHandler({ url, method, headers });
@@ -186,6 +212,8 @@ function createAuthTab(options = {}) {
     return jsonResponse(null, 404);
   }
 
+  const location = new URL("http://localhost/");
+  location.reload = () => { reloads += 1; };
   const context = vm.createContext({
     console,
     URL,
@@ -194,7 +222,7 @@ function createAuthTab(options = {}) {
     Request,
     CustomEvent,
     document: dom.document,
-    location: new URL("http://localhost/"),
+    location,
     fetch: originalFetch,
     sessionStorage,
     localStorage,
@@ -210,7 +238,7 @@ function createAuthTab(options = {}) {
   const authCleared = [];
   events.addEventListener(AUTH_CLEARED_EVENT, () => authCleared.push(true));
   const library = new LibraryStore({ fetcher: context.fetch, host: context, storage: localStorage }).attach();
-  return { context, library, dom, calls, authCleared, session, local };
+  return { context, library, dom, calls, authCleared, session, local, reloads: () => reloads };
 }
 
 test("first catalogue load with authentication disabled keeps every in-flight request", async () => {
@@ -301,4 +329,128 @@ test("an expired token purges once, prompts again, and the next login loads with
   assert.equal(tab.authCleared.length, 1, "re-authenticating does not purge again");
   const lastBooksCall = tab.calls.filter((call) => call.pathname === "/api/books").at(-1);
   assert.equal(lastBooksCall.authorization, "Bearer fresh-token");
+});
+
+test("Cloudflare Access health keeps the API login dialog hidden and sends no Dantalian credential", async () => {
+  const tab = createAuthTab({
+    authenticationRequired: true,
+    authenticationMode: AUTH_MODE_CLOUDFLARE_ACCESS,
+  });
+  const result = await tab.library.get("books");
+  assert.deepEqual(result.items, [{ id: 1, title: "登録済み" }]);
+  assert.equal(tab.dom.dialogVisible(), false);
+  assert.equal(tab.dom.dialog(), null, "the API token dialog must never be created in Access mode");
+  assert.equal(tab.dom.authButton.classList.contains("hidden"), true);
+  assert.equal(tab.dom.authSettings.classList.contains("hidden"), true);
+  assert.equal(tab.session.has(AUTH_TOKEN_KEY), false);
+  assert.equal(tab.local.has("dantalian_api_token"), false);
+  assert.equal(tab.dom.document.cookie.includes("dantalian_api_token"), false);
+  const dataCalls = tab.calls.filter((call) => call.pathname !== "/api/health");
+  assert.equal(dataCalls.length, 1);
+  assert.equal(dataCalls[0].authorization, null);
+  const cached = JSON.parse(tab.session.get(AUTH_REQUIRED_CACHE_KEY));
+  assert.equal(cached.mode, AUTH_MODE_CLOUDFLARE_ACCESS);
+  assert.equal(cached.required, false);
+  const persisted = JSON.parse(tab.local.get(AUTH_REQUIRED_PERSIST_KEY));
+  assert.equal(persisted.mode, AUTH_MODE_CLOUDFLARE_ACCESS);
+  assert.equal(persisted.required, false);
+});
+
+test("legacy boolean auth caches cannot restore the API login in Cloudflare Access mode", async () => {
+  const tab = createAuthTab({
+    authenticationRequired: true,
+    authenticationMode: AUTH_MODE_CLOUDFLARE_ACCESS,
+    legacyCachedRequirement: true,
+    legacyPersistedRequirement: true,
+  });
+  const result = await tab.library.get("books");
+  assert.deepEqual(result.items, [{ id: 1, title: "登録済み" }]);
+  assert.equal(tab.dom.dialogVisible(), false);
+  assert.equal(tab.session.has(LEGACY_AUTH_REQUIRED_CACHE_KEY), false);
+  assert.equal(tab.local.has(LEGACY_AUTH_REQUIRED_PERSIST_KEY), false);
+  assert.equal(tab.calls.some((call) => call.pathname === "/api/health"), true);
+  const dataCalls = tab.calls.filter((call) => call.pathname === "/api/books");
+  assert.equal(dataCalls.length, 1);
+  assert.equal(dataCalls[0].authorization, null);
+});
+
+test("cached Cloudflare Access mode survives reload without health, drops a legacy token, and stays prompt-free", async () => {
+  const tab = createAuthTab({
+    token: "legacy-dantalian-token",
+    authenticationMode: AUTH_MODE_CLOUDFLARE_ACCESS,
+    cachedRequirement: false,
+    cachedMode: AUTH_MODE_CLOUDFLARE_ACCESS,
+  });
+  const result = await tab.library.get("books");
+  assert.deepEqual(result.items, [{ id: 1, title: "登録済み" }]);
+  assert.equal(tab.calls.some((call) => call.pathname === "/api/health"), false, "cached requirement avoids /api/health");
+  assert.equal(tab.calls.some((call) => call.pathname === "/api/books" && call.authorization !== null), false);
+  assert.equal(tab.dom.dialogVisible(), false);
+  assert.equal(tab.session.has(AUTH_TOKEN_KEY), false);
+  assert.equal(tab.dom.document.cookie.includes("dantalian_api_token"), false);
+  assert.equal(tab.dom.authButton.classList.contains("hidden"), true);
+});
+
+test("expired Cloudflare Access session redirects to reauthentication instead of prompting for an API token", async () => {
+  const tab = createAuthTab({
+    authenticationRequired: true,
+    authenticationMode: AUTH_MODE_CLOUDFLARE_ACCESS,
+    apiHandler({ url }) {
+      if (url.pathname === "/api/books") {
+        return jsonResponse({ error: "authentication required", code: "authentication_required" }, 401);
+      }
+      return null;
+    },
+  });
+  await assert.rejects(() => tab.library.get("books"), /HTTP 401/);
+  assert.equal(tab.reloads(), 1);
+  assert.equal(tab.dom.dialogVisible(), false);
+  assert.equal(tab.dom.dialog(), null);
+  assert.equal(tab.session.has(AUTH_TOKEN_KEY), false);
+  assert.equal(tab.session.has(AUTH_REQUIRED_CACHE_KEY), false);
+  const dataCalls = tab.calls.filter((call) => call.pathname === "/api/books");
+  assert.equal(dataCalls.length, 1);
+  assert.equal(dataCalls[0].authorization, null);
+  const second = await tab.context.fetch("/api/books");
+  assert.equal(second.status, 401);
+  assert.equal(tab.reloads(), 1, "repeated failures in one page must not schedule another reload");
+});
+
+test("Cloudflare Access login redirects on API fetch trigger reauthentication after a health probe", async () => {
+  const tab = createAuthTab({
+    authenticationRequired: true,
+    authenticationMode: AUTH_MODE_CLOUDFLARE_ACCESS,
+    healthHandler({ init }) {
+      return init && init.redirect === "manual"
+        ? { type: "opaqueredirect", status: 0, ok: false }
+        : null;
+    },
+    apiHandler({ url }) {
+      if (url.pathname === "/api/books") throw new TypeError("Failed to fetch");
+      return null;
+    },
+  });
+  await assert.rejects(() => tab.library.get("books"), /Failed to fetch/);
+  assert.equal(tab.reloads(), 1);
+  assert.equal(tab.dom.dialogVisible(), false);
+  assert.equal(tab.calls.filter((call) => call.pathname === "/api/health").length, 2);
+});
+
+test("explicit api-token authentication mode still prompts and sends the entered token", async () => {
+  const tab = createAuthTab({
+    authenticationRequired: true,
+    authenticationMode: "api-token",
+  });
+  const pending = tab.library.get("books");
+  await flush();
+  assert.equal(tab.dom.dialogVisible(), true);
+  assert.equal(tab.dom.authButton.classList.contains("hidden"), false);
+  tab.dom.submitToken("api-mode-token");
+  const result = await pending;
+  assert.deepEqual(result.items, [{ id: 1, title: "登録済み" }]);
+  const lastBooksCall = tab.calls.filter((call) => call.pathname === "/api/books").at(-1);
+  assert.equal(lastBooksCall.authorization, "Bearer api-mode-token");
+  const cached = JSON.parse(tab.session.get(AUTH_REQUIRED_CACHE_KEY));
+  assert.equal(cached.mode, "api-token");
+  assert.equal(cached.required, true);
 });
