@@ -25,12 +25,13 @@ Server プロファイルおよび Cloudflare Worker プロファイルで使う
 
 | 変数 | 用途 |
 | --- | --- |
-| `DANTALIAN_API_TOKEN_FILE` | 管理 API トークンをファイルから読み込む（直接指定 `DANTALIAN_API_TOKEN` が優先） |
-| `DANTALIAN_PROCESSOR_TOKEN_FILE` | Processor トークンをファイルから読み込む |
+| `DANTALIAN_API_TOKEN_FILE` | 既定 `api-token` モードで管理 API トークンをファイルから読み込む（直接指定 `DANTALIAN_API_TOKEN` が優先。`cloudflare-access` モードでは不要・不読み込み） |
+| `DANTALIAN_PROCESSOR_TOKEN_FILE` | Processor トークンをファイルから読み込む（両認証モードで必須） |
 
 注意:
 
 - 一部の変数だけを設定すると起動エラーになります（部分設定は許容されません）。正しい組み合わせは [`.env.server.example`](../.env.server.example) を参照してください。
+- 認証モードは `DANTALIAN_AUTH_MODE` で選びます（`api-token` が既定）。Server で `cloudflare-access` を明示する場合は `DANTALIAN_CF_ACCESS_TEAM_DOMAIN`・`DANTALIAN_CF_ACCESS_AUD`・`DANTALIAN_PROCESSOR_TOKEN(_FILE)` が必須で、API トークンは不要・不受理です。Access JWT は `Cf-Access-Jwt-Assertion` を Cloudflare 公開鍵で検証し、Wasabi 資格情報や署名付き URL の扱いは変わりません（[NATIVE_SERVER.md](NATIVE_SERVER.md) §3）。
 - アクセスキーは `Debug` 表示・ステータス API・ログでマスクされます。設定エラー時もファイル内容やキーは出力されません（パス名のみ出力されます）。
 - Audio Processor も同じ `WASABI_*` / `S3_*` 変数を読みます（Processor 側は `S3_ENDPOINT_URL` も受理します）。詳細は [AUDIO_PROCESSOR.md](AUDIO_PROCESSOR.md) §4。
 
@@ -107,7 +108,7 @@ Server 形態では、エンドポイント側の認証（§NATIVE_SERVER §3）
 
 - **presigned URL は「知っている者だけが使える短命の鍵」です。** TTL（GET 既定 300 秒）以内は URL を知る誰でもオブジェクトにアクセスできます。URL をログ・画面・共有リンクに出さないでください。障害時は TTL を短くすることで実効的な無効化を早められます（既に発行済みの URL は TTL が切れるまで有効です）。
 - **Cloudflare Access は Wasabi への直接アクセスを保護しません。** Access はアプリのドメイン（Tunnel 経由の入口）を守りますが、presigned URL で Wasabi に直接アクセスする経路は Access の対象外です。したがって「Access で守っているからバケットを公開してもよい」は誤りです。バケットは非公開のまま、CORS と短い TTL が境界になります。
-- **認証はアプリ側の 302 発行時に行われます。** `/images/:file` 等の同一 Origin パスは API トークンを要求し、通過した場合のみ presigned URL を発行します（§NATIVE_SERVER §4）。
+- **認証はアプリ側の 302 発行時に行われます。** `/images/:file` 等の同一 Origin パスは、`api-token` モードでは API トークン、`cloudflare-access` モードでは検証済み Access JWT を要求し、通過した場合のみ presigned URL を発行します（[NATIVE_SERVER.md](NATIVE_SERVER.md) §3–§4）。
 - **最小権限のキーを使います。** アプリ用キーと Processor 用キーは分離し、不要な権限（バケット削除等）を与えないでください。ルートキーは使用しないでください。
 - **侵害時はキーをローテーションします。** ローテーションすると既存の presigned URL はすべて無効になります（利用中セッションは失敗しますが、再発行されます）。
 

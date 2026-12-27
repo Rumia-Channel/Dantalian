@@ -62,6 +62,8 @@ Processor のルート選択（[`src/bin/audio_processor.rs`](../src/bin/audio_p
 | `DANTALIAN_PROCESSOR_TOKEN` がある、または `DANTALIAN_PROCESSOR_INTERNAL_API` が真 | 内部プール（`/api/internal/audio/jobs/{op}`） | Server プロファイルの通常運用 |
 | 上記なし | 旧プール（`/api/audio/jobs/{op}`） | Worker 既存契約との互換（レガシー） |
 
+サーバーの認証モード（既定の `api-token`／Server 任意の `cloudflare-access`）に関係なく、内部 API `/api/internal/audio/*` は `DANTALIAN_PROCESSOR_TOKEN` の Bearer だけで認証されます。ブラウザ向けの Cloudflare Access JWT や `DANTALIAN_API_TOKEN` では内部 API を利用できません（[NATIVE_SERVER.md](NATIVE_SERVER.md) §3）。
+
 `DANTALIAN_PROCESSOR_ONCE=1` の場合は、claim がジョブなしを返すまで排出して終了します（単発実行・スモーク用。通常運用では常駐モードで使用します）。
 
 ---

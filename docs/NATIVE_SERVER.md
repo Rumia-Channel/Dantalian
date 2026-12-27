@@ -18,8 +18,9 @@
 
 ### 起動時の必須チェック（Server）
 
-- `DANTALIAN_API_TOKEN`（または `DANTALIAN_API_TOKEN_FILE`）が設定されていること
-- `DANTALIAN_PROCESSOR_TOKEN`（または `DANTALIAN_PROCESSOR_TOKEN_FILE`）が設定され、API トークンと **異なる値** であること
+- 認証モードは `DANTALIAN_AUTH_MODE` で選びます（未設定・空・`api-token` は従来の API トークン認証。`cloudflare-access` は **明示した場合だけ** 有効）。未知の値は起動拒否します。
+- **`api-token` モード（既定）**: `DANTALIAN_API_TOKEN`（または `DANTALIAN_API_TOKEN_FILE`）と `DANTALIAN_PROCESSOR_TOKEN`（または `DANTALIAN_PROCESSOR_TOKEN_FILE`）が必須で、両者は **異なる値** であること。
+- **`cloudflare-access` モード（Server 専用）**: `DANTALIAN_CF_ACCESS_TEAM_DOMAIN`（`<team>.cloudflareaccess.com`）、`DANTALIAN_CF_ACCESS_AUD`（Access Application の AUD）、`DANTALIAN_PROCESSOR_TOKEN`（または `_FILE`）が必須。1 つでも不足・不正なら起動拒否します。`DANTALIAN_API_TOKEN` は不要で、設定されていても読み込み・受理しません。Local プロファイルで指定した場合も起動拒否します。
 - S3/Wasabi 接続設定が揃っていること（[WASABI_AND_CORS.md](WASABI_AND_CORS.md) §1）
 
 ---
@@ -48,7 +49,7 @@
 
 | パス | 用途 |
 | --- | --- |
-| `GET /api/health` | 公開。`ok` / `version` / `authentication_required` に加え、Native は `runtime: "native"`、`profile`（`local` / `server`）、`capabilities`（例: `presigned_multipart` の真偽）を返します。フロントエンドは `capabilities.presigned_multipart === true` で Server の直送経路を選択します（[`static/js/upload.js`](../static/js/upload.js)）。Worker は `runtime: "cloudflare-worker"` を返します |
+| `GET /api/health` | 公開。`ok` / `version` / `authentication_required` / `authentication_mode` / `authentication_enforced` に加え、Native は `runtime: "native"`、`profile`（`local` / `server`）、`capabilities`（例: `presigned_multipart` の真偽）を返します。`authentication_required` は **ブラウザが Dantalian API トークンを入力する必要があるか** で、`api-token` モードではトークン設定時に true、`cloudflare-access` モードでは false です。`authentication_mode` は `api-token` / `cloudflare-access`、`authentication_enforced` は入口の認証が必須か（Access では true）を表します。[`static/js/auth.js`](../static/js/auth.js) はこの組で判定し、Access 時は API ログイン画面を表示せず Dantalian 資格情報も保存・送信しません。フロントエンドは `capabilities.presigned_multipart === true` で Server の直送経路を選択します（[`static/js/upload.js`](../static/js/upload.js)）。Worker は従来フィールドのみ（`authentication_mode` なし）を返し、フロントエンドは `api-token` 扱いにフォールバックします |
 
 ### 2.4 既存 CRUD
 
@@ -83,21 +84,46 @@
 
 ## 3. 認証と CSRF
 
-| 対象 | 資格情報 | 備考 |
-| --- | --- | --- |
-| 管理 API・メディア配信 | `DANTALIAN_API_TOKEN` の Bearer、または `dantalian_api_token` Cookie | Local 既存契約と同一。ループバックのみの Local では未設定でも起動可（従来どおり） |
-| 内部ジョブ API `/api/internal/audio/jobs/*` | `DANTALIAN_PROCESSOR_TOKEN` の **Bearer のみ** | Cookie は受理しません。Processor トークンを管理 API に提示すると `403`（スコープ違反）で拒否されます |
+### 3.1 認証モード
 
-- 比較はいずれも定数時間比較です。トークンや署名付き URL がログに出力されないことが契約です（S3 設定の `Debug` 表示もアクセスキーをマスクします）。
-- Server プロファイルでは両トークンが必須かつ別値であることを起動時に検証します（fail-closed）。
-- `DANTALIAN_API_TOKEN_FILE` / `DANTALIAN_PROCESSOR_TOKEN_FILE` で秘密情報ファイルからの読み込みに対応します（直接指定が優先。ファイル内容は前後空白を除去）。
+| モード | 有効化 | 管理 API・メディア配信 | 内部ジョブ API `/api/internal/audio/jobs/*` |
+| --- | --- | --- | --- |
+| `api-token`（既定・従来互換） | `DANTALIAN_AUTH_MODE` 未設定／空／`api-token` | `DANTALIAN_API_TOKEN` の Bearer、または `dantalian_api_token` Cookie | `DANTALIAN_PROCESSOR_TOKEN` の **Bearer のみ**（Cookie・Access JWT は不可） |
+| `cloudflare-access` | Server で `DANTALIAN_AUTH_MODE=cloudflare-access` を明示 | 検証済みの `Cf-Access-Jwt-Assertion` のみ（Dantalian API トークンは不要・不受理） | `api-token` モードと同じく `DANTALIAN_PROCESSOR_TOKEN` の **Bearer のみ**。Access JWT だけでは `401` |
 
-### CSRF チェック（Cookie 認証の状態変更リクエスト）
+#### 共通の契約
 
-Cookie で認証された `POST` / `PUT` / `PATCH` / `DELETE` には Origin / Fetch Metadata による検査を適用します（[`src/auth.rs`](../src/auth.rs) の `csrf_check`）。`Origin` ヘッダがある場合は、Origin の authority がリクエストの Host（または設定済み公開 Origin）と一致しなければ拒否します。`Sec-Fetch-Site: cross-site` は無条件で拒否します。Bearer 認証のリクエストには適用されません。
+- トークン比較・JWT 署名検証はいずれも検証失敗時に拒否する fail-closed です。JWT・API トークン・Processor トークン・認証ヘッダー・クレーム・鍵素材をログやエラー本文へ出力しません。S3 設定の `Debug` 表示もアクセスキーをマスクします。
+- Server プロファイルは起動時に必須設定を検証します。`api-token` モードでは API トークンと Processor トークンが必須かつ別値。`cloudflare-access` モードでも Processor トークンは必須で、欠落時は起動拒否します。
+- `DANTALIAN_API_TOKEN_FILE` / `DANTALIAN_PROCESSOR_TOKEN_FILE` は従来どおり秘密情報ファイルから読み込みます（直接指定が優先。前後空白を除去）。ただし Access モードは API トークンを読み込まないため `DANTALIAN_API_TOKEN(_FILE)` は不要です。
+- ループバックのみの Local は `api-token` モードでトークン未設定でも従来どおり起動できます。Access モードは Local では利用できません。
 
-- `DANTALIAN_PUBLIC_ORIGIN`（例: `https://app.example.com`）を設定すると、この値が CSRF 判定の基準になります。Cloudflare Tunnel 等で Host が書き換わる環境では、Tunnel 側で元の Host を保持するか、本変数を設定してください。パス・クエリ・userinfo を含む値は起動時検証で拒否されます。
+#### Cloudflare Access JWT 検証（`cloudflare-access`）
+
+- 資格情報は `Cf-Access-Jwt-Assertion` リクエストヘッダーに限定します。欠落、空、重複ヘッダー、非 UTF-8 は `401` です。`Cf-Access-Authenticated-User-Email` 等のメールヘッダーや Cookie の存在だけでは認証済みと判断しません。Access JWT を `Authorization: Bearer` に載せても管理 API の資格情報にはなりません。
+- 署名アルゴリズムは **RS256 のみ** を許可します（`none`・HS256・別 RSA アルゴリズム等はヘッダー段階で拒否）。ヘッダーの `kid` が必須で、チームドメイン固定の公開鍵エンドポイント `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`（JWKS）から取得した RSA 署名検証用（`use` が `sig` または未指定、`key_ops` に `verify` を含む、`alg` が RS256 または未指定）の鍵だけを使います。トークンヘッダー内の埋め込み鍵や任意 URL は参照しません。
+- issuer は `https://<team>.cloudflareaccess.com` と完全一致（末尾スラッシュ等も不一致）、audience は設定した `DANTALIAN_CF_ACCESS_AUD` を文字列または配列内に含むこと、を必須とします。`exp` は必須で期限切れを拒否、`nbf` が存在する場合は未来時刻を拒否します。時刻の猶予（leeway）は 0 秒とし、必須クレーム欠落・型不正・署名不一致・期限切れ・issuer/audience 不一致はすべて `401 authentication_required` です。
+- JWKS はプロセス内キャッシュに 300 秒保持します。未知の `kid` または既知 `kid` の署名不一致では単一フライトで JWKS を再取得し、鍵ローテーション（新旧鍵の併存・差し替え）へ追従します。再取得は最短 10 秒間隔に制限して外部リクエスト増幅を防ぎます。JWKS の取得失敗・HTTP 非成功・不正 JSON・利用可能な鍵なしは認証を許可せず `503 authentication_unavailable` を返します（保持済み鍵での期限切れキャッシュ継続利用はしません）。
+- `DANTALIAN_PROCESSOR_TOKEN` は Access モードでも必須で、内部 API `/api/internal/audio/*` は Processor トークンの Bearer が無ければ `401` です。Processor トークンを管理 API に提示した場合は従来どおり `403 processor_token_scope_violation` です。
+
+### 3.2 CSRF チェック（Cookie 認証・Cloudflare Access 認証の状態変更リクエスト）
+
+`dantalian_api_token` Cookie で認証されたリクエストと、**Cloudflare Access JWT で認証されたリクエスト** の `POST` / `PUT` / `PATCH` / `DELETE` には、同じ Origin / Fetch Metadata 検査を適用します（[`src/auth.rs`](../src/auth.rs) の `csrf_check`）。`Origin` ヘッダがある場合は Origin の scheme と authority が設定済み公開 Origin（未設定時はリクエスト Host）と一致しなければ拒否し、`Sec-Fetch-Site: cross-site` は無条件で拒否します。Bearer API トークンや Processor トークンによる非ブラウザ API には適用されません。Access は Cloudflare の Cookie から付与される環境依存の資格情報なので、Access 認証でもこの検査を省略しません。
+
+- `DANTALIAN_PUBLIC_ORIGIN`（例: `https://dantalian.rumia-ch.uk`）を設定すると、この値が CSRF 判定の基準になります。Cloudflare Tunnel 等で Host が書き換わる環境や Access 運用では設定を推奨します。Tunnel 側で元の Host を保持する場合はリクエスト Host との一致でも判定できます。パス・クエリ・userinfo を含む値は起動時検証で拒否されます。
 - `DANTALIAN_TRUST_PROXY=true` の場合のみ `X-Forwarded-Host` を信頼します。信頼するプロキシ配下でのみ有効にしてください（なりすまし可能な環境では CSRF 判定が迂回されます）。
+
+### 3.3 Cloudflare Access 運用へ移行する場合の Infra 側変更
+
+Dantalian サーバー（Server プロファイル）の設定だけで切り替えられ、Cloudflare Workers の再デプロイや D1・既存 DB・Wasabi オブジェクト・音声データの変更は行いません。Infra リポジトリ／本番 Quadlet 側では次を設定します。
+
+1. Cloudflare Access アプリケーションのチームドメイン（`<team>.cloudflareaccess.com`）と Application AUD を確認し、サーバーの環境ファイル（例: `~/.config/dantalian/dantalian.env` または Infra 管理の secret/env）へ `DANTALIAN_AUTH_MODE=cloudflare-access`、`DANTALIAN_CF_ACCESS_TEAM_DOMAIN`、`DANTALIAN_CF_ACCESS_AUD` を設定します。既存の MAIL ポリシーと cloudflared 側の Access JWT 検証は維持します。
+2. `DANTALIAN_PUBLIC_ORIGIN=https://<公開ドメイン>` を設定します（例: `https://dantalian.rumia-ch.uk`）。Tunnel が元の Host を保持する場合も、Access の状態変更 CSRF 判定を固定するため設定を推奨します。
+3. `DANTALIAN_PROCESSOR_TOKEN(_FILE)` と対応する Podman secret `dantalian-processor-token` はそのまま維持し、Audio Processor と共有します。Processor コンテナの環境ファイル・Wasabi 資格情報は変更不要です。
+4. `DANTALIAN_API_TOKEN_FILE` は Access モードでは不要です。Access 専用運用へ切り替える場合は、サーバーの環境ファイルから `DANTALIAN_API_TOKEN_FILE`（または `DANTALIAN_API_TOKEN`）を削除し、Quadlet のサーバー側 `Secret=dantalian-api-token,...` 行も外して `dantalian-api-token` secret を必須にしない構成にできます。環境変数を残しても Access モードは読まず受理しませんが、`Secret=` を残す場合は Podman secret 自体は存在させてください。
+5. 新しい GHCR イメージへサーバーコンテナだけを更新します（例: 新しい `stable` を取得後 `systemctl --user daemon-reload && systemctl --user restart dantalian.service`）。既存の `/data`・`/cache` Volume、SQLite DB、Wasabi バケット／オブジェクト、音声ファイルはそのまま利用し、再作成・再アップロード・マイグレーションは行いません。
+
+Web UI は Access 検証済みなら API ログインを表示せず、`dantalian_api_token` の入力・保存・Authorization 付与を行いません。Access セッション期限切れ時は API の `401`／Access ログインへのリダイレクトを検知してページを再読み込みし、Cloudflare Access の再認証へ誘導します（短時間の連続リロードは抑止）。
 
 ---
 
@@ -179,7 +205,7 @@ Dantalian（Worker / Native Server）× narou.rs（Worker / Native Server）の�
 | 項目 | 状態 | 根拠 |
 | --- | --- | --- |
 | プロファイル／バックエンド選択、S3 設定（別名・`*_FILE`・TTL 検証）、キャッシュ掃除 | 実装済み | [`src/server_config.rs`](../src/server_config.rs) |
-| 認証境界（管理／Processor 分離、定数時間比較、CSRF、公開プローブの扱い） | 実装済み | [`src/auth.rs`](../src/auth.rs) |
+| 認証境界（管理／Processor 分離、定数時間比較、CSRF、公開プローブの扱い、Cloudflare Access JWT 検証・JWKS キャッシュ／ローテーション） | 実装済み | [`src/auth.rs`](../src/auth.rs)、[`src/auth/cloudflare_access.rs`](../src/auth/cloudflare_access.rs) |
 | SQLite スキーマ v20（`audio_jobs` / `multipart_uploads` / `processor_heartbeats` 追加） | 実装済み | [`src/db/schema.rs`](../src/db/schema.rs)（`SCHEMA_VERSION = 20`） |
 | audio job リポジトリ（claim／lease／冪等性／回復） | 実装済み | [`src/db/audio_jobs.rs`](../src/db/audio_jobs.rs) と [`src/ports/audio_jobs.rs`](../src/ports/audio_jobs.rs) |
 | multipart セッションの DB 層（状態遷移・二重 finalize 防止・期限切れ検索） | 実装済み | [`src/db/multipart_uploads.rs`](../src/db/multipart_uploads.rs) |
@@ -189,7 +215,7 @@ Dantalian（Worker / Native Server）× narou.rs（Worker / Native Server）の�
 | Server プロファイル時の起動分岐（S3 バックエンド選択、アプリ内変換ワーカー無効化、メディア同期無効化、presigned リダイレクト配信、playability のオブジェクト検査＋ジョブ投入、直接アップロードの S3 保存） | 実装済み | [`src/main.rs`](../src/main.rs)、[`src/adapters/media_storage.rs`](../src/adapters/media_storage.rs)、[`src/api/audio.rs`](../src/api/audio.rs)、[`src/api/media.rs`](../src/api/media.rs)、[`src/api/server_upload.rs`](../src/api/server_upload.rs) |
 | メモリ目標（§5） | 未検証（未実測） | 実機での RSS 測定は未実施。測定手順は [AUDIO_PROCESSOR.md](AUDIO_PROCESSOR.md) §7 |
 
-HTTP 層・ストレージ・SQLite の結合テストは [`tests/server_profile.rs`](../tests/server_profile.rs)（ローカル完結の fake S3 利用）で検証済みです（認証／CSRF、EPUB・音声の presigned multipart と finalize、abort／期限切れ、Range 再生リダイレクト、ジョブの claim／lease／retry／失効回復、直接アップロード）。本物の Wasabi を使った E2E は実機未検証です。
+HTTP 層・ストレージ・SQLite の結合テストは [`tests/server_profile.rs`](../tests/server_profile.rs)（ローカル完結の fake S3 利用）で検証済みです（認証／CSRF、EPUB・音声の presigned multipart と finalize、abort／期限切れ、Range 再生リダイレクト、ジョブの claim／lease／retry／失効回復、直接アップロード）。Cloudflare Access の単体・HTTP ミドルウェア回帰テストは [`src/auth/cloudflare_access/tests.rs`](../src/auth/cloudflare_access/tests.rs)（ローカル偽 JWKS とテスト専用鍵。正常・欠落・改ざん・期限切れ・AUD/issuer 不一致・鍵ローテーション・取得失敗・Access 認証の CSRF・内部 API 拒否を検証）、フロントエンドの認証回帰は [`worker/tests/auth_session_unit.mjs`](../worker/tests/auth_session_unit.mjs) で検証します。本物の Cloudflare Access／Wasabi を使った実環境 E2E は実機未検証です。
 
 ---
 

@@ -42,6 +42,11 @@ Environment=DANTALIAN_PROFILE=server DANTALIAN_STORAGE_BACKEND=s3 DATA_DIR=/data
 # uid/gid 10001 (mode 0400). *_FILE variables in dantalian.env point to
 # /run/secrets/<target>. The server admin token and processor token are distinct;
 # the processor token is shared only with the Audio Processor container.
+# Default api-token mode uses the API token plus the processor token below.
+# Optional cloudflare-access mode (DANTALIAN_AUTH_MODE=cloudflare-access in
+# dantalian.env) needs no Dantalian API token but still requires the processor
+# token. For an Access-only deployment remove the dantalian-api-token Secret
+# line and DANTALIAN_API_TOKEN_FILE entry, and keep dantalian-processor-token.
 Secret=dantalian-api-token,type=mount,target=dantalian-api-token,uid=10001,gid=10001,mode=0400
 Secret=dantalian-processor-token,type=mount,target=dantalian-processor-token,uid=10001,gid=10001,mode=0400
 Secret=dantalian-wasabi-access-key-id,type=mount,target=dantalian-wasabi-access-key-id,uid=10001,gid=10001,mode=0400

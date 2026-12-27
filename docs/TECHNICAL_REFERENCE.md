@@ -11,7 +11,7 @@ Native / Worker 両ランタイムの運用仕様、ストレージ・アップ�
 | 実行基盤 | Rust (`axum` + `tokio`) | Cloudflare Workers (Wasm) |
 | データベース | SQLite (`rusqlite`, スキーマ **19**) | Cloudflare D1 (`worker/migrations/0001`〜`0024`) |
 | メディア保存 | ローカルディスク (`{DATA_DIR}/Dantalian/`) | Wasabi (S3 互換オブジェクトストレージ) |
-| 認証 | 任意 (`DANTALIAN_API_TOKEN`)、非ループバック時は必須 | `DANTALIAN_API_TOKEN`（本番は Cloudflare Access 併用） |
+| 認証 | 既定は `DANTALIAN_API_TOKEN` の Bearer / Cookie（任意、非ループバック時は必須）。Server は `DANTALIAN_AUTH_MODE=cloudflare-access` で `Cf-Access-Jwt-Assertion` の RS256・issuer・audience・期限検証へ切替可能（API トークン不要・不受理、`DANTALIAN_PROCESSOR_TOKEN` は必須） | `DANTALIAN_API_TOKEN`（Worker 本番は入口を Cloudflare Access で保護し、Worker 自身は API トークン検証） |
 | 書籍・大容量音声の送信 | サーバー受信（チャンクアップロード対応） | ブラウザから Wasabi へ presigned multipart 直送 |
 | 音声省データ変換 | アプリ内バックグラウンドワーカー | Cloudflare Queue + Container (`audio_processor`) |
 | バックアップ / S3 同期 | 組み込みスケジューラ | 対象外（D1 Time Travel / Wasabi を使用） |
@@ -208,7 +208,7 @@ Native バイナリを常駐サーバーとして使う第 3 の形態です（�
 
 | 論点 | 要約 | 正本 |
 | --- | --- | --- |
-| 起動・認証 | 管理トークンと Processor トークン（別値・必須）、内部 API は Processor トークンの Bearer のみ、Cookie 状態変更への Origin/CSRF 検査、`/healthz` / `/readyz` / `/version` 公開プローブ、`GET /api/system/status` 運用ステータス | [`docs/NATIVE_SERVER.md`](NATIVE_SERVER.md) §1–§3 |
+| 起動・認証 | 既定は管理 API トークンと Processor トークン（別値・必須）、Server 任意の `cloudflare-access` モード（Cloudflare Access JWT 署名・issuer/audience/expiry 検証、JWKS キャッシュ／ローテーション）、内部 API は Processor トークンの Bearer のみ、Cookie と Access の状態変更への Origin/CSRF 検査、`/healthz` / `/readyz` / `/version` 公開プローブと `/api/health` の認証モード報告、`GET /api/system/status` 運用ステータス | [`docs/NATIVE_SERVER.md`](NATIVE_SERVER.md) §1–§3、[`src/auth/cloudflare_access.rs`](../src/auth/cloudflare_access.rs) |
 | Wasabi / CORS | `WASABI_*`（別名 `S3_*` / `DANTALIAN_S3_*`、`*_FILE` 対応）、既存キー体系 `{prefix}/images/{id}.{ext}` 等は不変、ブラウザ直送用バケット CORS（`GET` / `HEAD` / `PUT`、ETag 等の Expose）、presigned TTL 既定 300 秒 | [`docs/WASABI_AND_CORS.md`](WASABI_AND_CORS.md) |
 | Presigned multipart / 配信 | Worker と同一ルート（init / parts sign / complete / abort / finalize）。8 MiB 未満の音声とカバーは同 Origin 経由でサーバーが Wasabi へ書込。配信は 302 → 短命 presigned GET（`Cache-Control: private, max-age=TTL-60`） | [`docs/NATIVE_SERVER.md`](NATIVE_SERVER.md) §2.5・§4 |
 | 音声ジョブ / Processor | SQLite 永続キュー（claim／lease 30–3600 秒・既定 900、heartbeat は lease/3 を 30–300 秒にクランプ、試行上限 3、冪等キー、失効回復）。外部 `audio_processor` がストリーミングで変換し、一時ワークスペースはディスク上 `/work`（1 ジョブ合計 4 GiB 上限、開始前チェックは concurrency×4 GiB+512 MiB。既定 4.5 GiB）。メモリ目標（サーバー 250 MiB 目安、Processor 384–512 MiB）は **設計目標で未実測** | [`docs/AUDIO_PROCESSOR.md`](AUDIO_PROCESSOR.md) §4.1・§7 |

@@ -141,26 +141,28 @@ journalctl --user -u dantalian -f
 
 なお、入口の認証機構（例: Cloudflare Access）はアプリ入口の保護であり、Wasabi への presigned 直接アクセスは保護しません（[WASABI_AND_CORS.md](WASABI_AND_CORS.md) §4）。
 
+Native Server 自身も `DANTALIAN_AUTH_MODE=cloudflare-access` を明示した場合は `Cf-Access-Jwt-Assertion` を Cloudflare の公開鍵で検証します（Server 専用。既定は従来の API トークン認証）。Access モードは Dantalian API トークンをブラウザへ要求せず、内部音声 API は引き続き `DANTALIAN_PROCESSOR_TOKEN` 専用です（[NATIVE_SERVER.md](NATIVE_SERVER.md) §3）。
+
 ### 4.3 環境変数の分離と Podman secrets
 
 環境ファイルはサーバーと Processor で**分離**されています（共有しません）。
 
 | コンテナ | `EnvironmentFile=` | 中身（例ファイル） |
 | --- | --- | --- |
-| Dantalian（サーバー） | `%h/.config/dantalian/dantalian.env` | プロファイル／ストレージ、トークン（原則 `*_FILE`）、Wasabi 接続、公開 Origin、presigned TTL、multipart／保守、バックアップ・外部 API。Processor 実行時キーは含めません（[`dantalian.env.example`](../deploy/examples/quadlet/dantalian.env.example)、[`.env.server.example`](../.env.server.example)） |
+| Dantalian（サーバー） | `%h/.config/dantalian/dantalian.env` | プロファイル／ストレージ、認証モード（既定 `api-token`／任意で `cloudflare-access` と CF Access チームドメイン・AUD）、トークン（原則 `*_FILE`）、Wasabi 接続、公開 Origin、presigned TTL、multipart／保守、バックアップ・外部 API。Processor 実行時キーは含めません（[`dantalian.env.example`](../deploy/examples/quadlet/dantalian.env.example)、[`.env.server.example`](../.env.server.example)） |
 | Audio Processor | `%h/.config/dantalian/audio-processor.env` | 内部 API URL、Processor トークン、Processor 専用 Wasabi 資格情報、同時実行数、一時領域、容量・リース・ポーリング。管理 API トークン（`DANTALIAN_API_TOKEN` 系）は含めません（[`audio-processor.env.example`](../deploy/examples/quadlet/audio-processor.env.example)） |
 
 秘密情報はホスト設定ディレクトリをコンテナへマウントするのではなく、Podman secrets としてマウントします（`Secret=name,type=mount,target=name,uid=10001,gid=10001,mode=0400`）。`rootless` 環境での UID の取り違えを避け、各コンテナに必要な秘密だけを届けられます。secret 名は次のとおりです。
 
 | 対象 | secret 名 | コンテナ内パス（`*_FILE` の指す先） |
 | --- | --- | --- |
-| サーバー | `dantalian-api-token` | `/run/secrets/dantalian-api-token` |
+| サーバー（既定 `api-token` モード） | `dantalian-api-token` | `/run/secrets/dantalian-api-token`（`cloudflare-access` 専用運用では不要・削除可） |
 | サーバー（内部 API 検証用） | `dantalian-processor-token` | `/run/secrets/dantalian-processor-token` |
 | サーバー | `dantalian-wasabi-access-key-id` / `dantalian-wasabi-secret-access-key` | `/run/secrets/<name>` |
 | Processor | `dantalian-processor-token` | `/run/secrets/dantalian-processor-token` |
 | Processor | `dantalian-processor-wasabi-access-key-id` / `dantalian-processor-wasabi-secret-access-key` | `/run/secrets/<name>` |
 
-一意な secret 名は 6 個です（`dantalian-processor-token` は両コンテナが参照しますが、同じトークン値を共有するためのもので、管理トークンとは別値です）。
+一意な secret 名は汎用サンプル（既定 `api-token` モード）で 6 個です（`dantalian-processor-token` は両コンテナが参照しますが、同じトークン値を共有するためのもので、管理トークンとは別値です）。`cloudflare-access` 専用運用では管理 API トークンが不要なため `dantalian-api-token` を省けますが、`dantalian-processor-token` は引き続き必須です。
 
 作成例（末尾の `-` は標準入力から読み込む指定。値はシェル履歴やイメージに残りません）:
 
@@ -176,6 +178,7 @@ printf '%s' '<processor-secret-key>' | podman secret create dantalian-processor-
 - Wasabi 資格情報はサーバー用と Processor 用に**別キー（最小権限）**を用意することを推奨します（[WASABI_AND_CORS.md](WASABI_AND_CORS.md) §4）。
 - `*_FILE` の直接指定（平文の環境変数）は非コンテナ運用向けの代替手段です。コンテナ運用では secret マウント＋`*_FILE` を主とし、平文は静的検証用のフォールバックとして扱ってください（[`.env.server.example`](../.env.server.example)）。
 - Processor 側の旧 Cloudflare Containers 向け認証フォールバック（`DANTALIAN_API_TOKEN` への互換）は、汎用サンプルでは使いません。`audio-processor.env.example` に管理トークン系キーは含まれません。
+- Access 専用運用では、サーバーの環境ファイルから `DANTALIAN_API_TOKEN_FILE` を、`dantalian.container` から `Secret=dantalian-api-token,...` 行を外します。既存の `/data`・`/cache` Volume や Wasabi オブジェクトは変更しません（[NATIVE_SERVER.md](NATIVE_SERVER.md) §3.3）。
 
 ---
 
